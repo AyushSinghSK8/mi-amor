@@ -24,13 +24,13 @@ export default function CallControls({
   onOpenInfo,
 }: CallControlsProps) {
   return (
-    <div className="flex items-center justify-center gap-2 sm:gap-4 rounded-full border border-[rgba(253,203,110,0.22)] bg-[rgba(10,6,18,0.85)] px-3 sm:px-5 py-2 sm:py-3 shadow-[0_8px_32px_rgba(0,0,0,0.5)] backdrop-blur-xl max-w-[95vw]">
+    <div className="flex items-center justify-center gap-1.5 sm:gap-4 rounded-full border border-[rgba(253,203,110,0.22)] bg-[rgba(10,6,18,0.85)] px-2.5 sm:px-5 py-1.5 sm:py-3 shadow-[0_8px_32px_rgba(0,0,0,0.5)] backdrop-blur-xl max-w-[95vw] box-border shrink-0">
       {/* ── Microphone Toggle ─────────────────────────────────────────── */}
       <button
         onClick={onToggleAudio}
         aria-label={isAudioMuted ? "Unmute microphone" : "Mute microphone"}
         title={isAudioMuted ? "Unmute microphone" : "Mute microphone"}
-        className={`flex h-9 w-9 sm:h-12 sm:w-12 items-center justify-center rounded-full transition-all duration-300 ${
+        className={`flex h-8 w-8 sm:h-12 sm:w-12 items-center justify-center rounded-full transition-all duration-300 shrink-0 ${
           isAudioMuted
             ? "bg-[rgba(232,67,147,0.3)] text-[var(--accent-rose)] border border-[rgba(232,67,147,0.5)] shadow-[0_0_15px_rgba(232,67,147,0.3)]"
             : "bg-[rgba(255,255,255,0.08)] text-[var(--text-primary)] hover:bg-[rgba(255,255,255,0.15)] border border-[rgba(255,255,255,0.1)]"
@@ -39,7 +39,7 @@ export default function CallControls({
         {isAudioMuted ? (
           <svg
             xmlns="http://www.w3.org/2000/svg"
-            className="w-4 h-4 sm:w-5 sm:h-5"
+            className="w-3.5 h-3.5 sm:w-5 sm:h-5"
             viewBox="0 0 24 24"
             fill="none"
             stroke="currentColor"
@@ -54,7 +54,7 @@ export default function CallControls({
         ) : (
           <svg
             xmlns="http://www.w3.org/2000/svg"
-            className="w-4 h-4 sm:w-5 sm:h-5"
+            className="w-3.5 h-3.5 sm:w-5 sm:h-5"
             viewBox="0 0 24 24"
             fill="none"
             stroke="currentColor"
@@ -72,7 +72,7 @@ export default function CallControls({
         onClick={onToggleVideo}
         aria-label={isVideoOff ? "Turn on camera" : "Turn off camera"}
         title={isVideoOff ? "Turn on camera" : "Turn off camera"}
-        className={`flex h-9 w-9 sm:h-12 sm:w-12 items-center justify-center rounded-full transition-all duration-300 ${
+        className={`flex h-8 w-8 sm:h-12 sm:w-12 items-center justify-center rounded-full transition-all duration-300 shrink-0 ${
           isVideoOff
             ? "bg-[rgba(232,67,147,0.3)] text-[var(--accent-rose)] border border-[rgba(232,67,147,0.5)] shadow-[0_0_15px_rgba(232,67,147,0.3)]"
             : "bg-[rgba(255,255,255,0.08)] text-[var(--text-primary)] hover:bg-[rgba(255,255,255,0.15)] border border-[rgba(255,255,255,0.1)]"
@@ -81,7 +81,7 @@ export default function CallControls({
         {isVideoOff ? (
           <svg
             xmlns="http://www.w3.org/2000/svg"
-            className="w-4 h-4 sm:w-5 sm:h-5"
+            className="w-3.5 h-3.5 sm:w-5 sm:h-5"
             viewBox="0 0 24 24"
             fill="none"
             stroke="currentColor"
@@ -96,7 +96,7 @@ export default function CallControls({
         ) : (
           <svg
             xmlns="http://www.w3.org/2000/svg"
-            className="w-4 h-4 sm:w-5 sm:h-5"
+            className="w-3.5 h-3.5 sm:w-5 sm:h-5"
             viewBox="0 0 24 24"
             fill="none"
             stroke="currentColor"
@@ -113,13 +113,13 @@ export default function CallControls({
         onClick={onToggleLayout}
         aria-label={`Switch to ${layout === "desktop" ? "Floating (Mobile)" : "Side-by-Side (Desktop)"} layout`}
         title={`Current: ${layout === "desktop" ? "Side-by-Side" : "Floating PiP"}. Click to toggle.`}
-        className="flex h-9 w-9 sm:h-12 sm:w-12 items-center justify-center rounded-full bg-[rgba(255,255,255,0.08)] text-[var(--accent-gold)] hover:bg-[rgba(255,255,255,0.15)] border border-[rgba(253,203,110,0.25)] transition-all duration-300"
+        className="flex h-8 w-8 sm:h-12 sm:w-12 items-center justify-center rounded-full bg-[rgba(255,255,255,0.08)] text-[var(--accent-gold)] hover:bg-[rgba(255,255,255,0.15)] border border-[rgba(253,203,110,0.25)] transition-all duration-300 shrink-0"
       >
         {layout === "desktop" ? (
           /* Side by side icon */
           <svg
             xmlns="http://www.w3.org/2000/svg"
-            className="w-4 h-4 sm:w-5 sm:h-5"
+            className="w-3.5 h-3.5 sm:w-5 sm:h-5"
             viewBox="0 0 24 24"
             fill="none"
             stroke="currentColor"
@@ -132,7 +132,7 @@ export default function CallControls({
           /* Picture in picture floating icon */
           <svg
             xmlns="http://www.w3.org/2000/svg"
-            className="w-4 h-4 sm:w-5 sm:h-5"
+            className="w-3.5 h-3.5 sm:w-5 sm:h-5"
             viewBox="0 0 24 24"
             fill="none"
             stroke="currentColor"
@@ -150,11 +150,11 @@ export default function CallControls({
           onClick={onOpenInfo}
           aria-label="Gesture and Call Architecture Details"
           title="Gesture and Call Architecture Details"
-          className="flex h-9 w-9 sm:h-12 sm:w-12 items-center justify-center rounded-full bg-[rgba(255,255,255,0.08)] text-[var(--text-secondary)] hover:bg-[rgba(255,255,255,0.15)] border border-[rgba(255,255,255,0.1)] transition-all duration-300"
+          className="flex h-8 w-8 sm:h-12 sm:w-12 items-center justify-center rounded-full bg-[rgba(255,255,255,0.08)] text-[var(--text-secondary)] hover:bg-[rgba(255,255,255,0.15)] border border-[rgba(255,255,255,0.1)] transition-all duration-300 shrink-0"
         >
           <svg
             xmlns="http://www.w3.org/2000/svg"
-            className="w-4 h-4 sm:w-5 sm:h-5"
+            className="w-3.5 h-3.5 sm:w-5 sm:h-5"
             viewBox="0 0 24 24"
             fill="none"
             stroke="currentColor"
@@ -172,11 +172,11 @@ export default function CallControls({
         onClick={onLeaveCall}
         aria-label="Return to Flower Garden"
         title="Return to Flower Garden"
-        className="flex items-center gap-1.5 sm:gap-2 rounded-full bg-gradient-to-r from-[rgba(232,67,147,0.25)] to-[rgba(253,203,110,0.25)] hover:from-[rgba(232,67,147,0.4)] hover:to-[rgba(253,203,110,0.4)] px-3 sm:px-4 py-2 sm:py-2.5 text-xs sm:text-sm font-medium tracking-wider text-[var(--text-primary)] border border-[rgba(253,203,110,0.4)] shadow-[0_0_20px_rgba(232,67,147,0.2)] transition-all duration-300"
+        className="flex items-center gap-1 sm:gap-2 rounded-full bg-gradient-to-r from-[rgba(232,67,147,0.25)] to-[rgba(253,203,110,0.25)] hover:from-[rgba(232,67,147,0.4)] hover:to-[rgba(253,203,110,0.4)] px-2.5 sm:px-4 py-1.5 sm:py-2.5 text-[11px] sm:text-sm font-medium tracking-wider text-[var(--text-primary)] border border-[rgba(253,203,110,0.4)] shadow-[0_0_20px_rgba(232,67,147,0.2)] transition-all duration-300 shrink-0"
       >
         <svg
           xmlns="http://www.w3.org/2000/svg"
-          className="w-3.5 h-3.5 sm:w-4 sm:h-4"
+          className="w-3 h-3 sm:w-4 sm:h-4"
           viewBox="0 0 24 24"
           fill="none"
           stroke="currentColor"

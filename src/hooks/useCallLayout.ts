@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useSyncExternalStore, useCallback } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { CallLayout } from "@/components/call/types";
 
 export interface UseCallLayoutReturn {
@@ -10,29 +10,24 @@ export interface UseCallLayoutReturn {
   isAutoDetected: boolean;
 }
 
-function subscribe(callback: () => void) {
-  if (typeof window === "undefined") return () => { };
-  window.addEventListener("resize", callback);
-  return () => window.removeEventListener("resize", callback);
-}
-
-function getSnapshot(): CallLayout {
-  if (typeof window === "undefined") return "desktop";
-  const w = window.innerWidth;
-  const h = window.innerHeight;
-  // Mobile Layout B on screens narrower than 768px or vertical portrait orientation
-  return w < 768 || w < h ? "mobile" : "desktop";
-}
-
-function getServerSnapshot(): CallLayout {
-  return "desktop";
-}
-
 export function useCallLayout(): UseCallLayoutReturn {
-  const detectedLayout = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
+  const [layout, setLayoutState] = useState<CallLayout>("mobile");
   const [manualLayout, setManualLayout] = useState<CallLayout | null>(null);
 
-  const layout = manualLayout ?? detectedLayout;
+  useEffect(() => {
+    const update = () => {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      const detected: CallLayout = w >= 768 && w >= h ? "desktop" : "mobile";
+      setLayoutState(detected);
+    };
+
+    update();
+    window.addEventListener("resize", update);
+    return () => window.removeEventListener("resize", update);
+  }, []);
+
+  const activeLayout = manualLayout ?? layout;
   const isAutoDetected = manualLayout === null;
 
   const setLayout = useCallback((newLayout: CallLayout) => {
@@ -41,13 +36,13 @@ export function useCallLayout(): UseCallLayoutReturn {
 
   const toggleLayout = useCallback(() => {
     setManualLayout((prev) => {
-      const current = prev ?? detectedLayout;
+      const current = prev ?? layout;
       return current === "desktop" ? "mobile" : "desktop";
     });
-  }, [detectedLayout]);
+  }, [layout]);
 
   return {
-    layout,
+    layout: activeLayout,
     setLayout,
     toggleLayout,
     isAutoDetected,

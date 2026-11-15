@@ -30,18 +30,23 @@ export default function VideoParticipantPanel({
     const video = videoRef.current;
     if (!video) return;
 
-    if (hasActiveVideoStream && participant.stream) {
+    if (participant.stream) {
       if (video.srcObject !== participant.stream) {
         video.srcObject = participant.stream;
       }
-      video.play().catch((err) => {
-        // Autoplay may wait for user interaction, safely log
-        console.warn("Participant video playback:", err);
-      });
+      if (video.paused) {
+        video.play().catch((err) => {
+          if (err instanceof Error && err.name === "AbortError") {
+            // Expected browser interruption during rapid stream updates or unmount
+            return;
+          }
+          console.warn("Participant video playback:", err);
+        });
+      }
     } else {
-      video.pause();
+      video.srcObject = null;
     }
-  }, [participant.stream, hasActiveVideoStream]);
+  }, [participant.stream]);
 
   // Clean up media tracks from video element on unmount
   useEffect(() => {

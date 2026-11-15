@@ -36,6 +36,8 @@ export function useLocalMedia(
   const [isVideoOff, setIsVideoOff] = useState<boolean>(false);
 
   const streamRef = useRef<MediaStream | null>(null);
+  const isAudioMutedRef = useRef<boolean>(false);
+  const isVideoOffRef = useRef<boolean>(false);
   const isTogglingVideoRef = useRef<boolean>(false);
 
   // Stop all active tracks and release hardware
@@ -77,14 +79,16 @@ export function useLocalMedia(
         audio: audio,
       });
 
-      // Synchronize audio muted state if previously set
-      if (isAudioMuted) {
-        mediaStream.getAudioTracks().forEach((t) => (t.enabled = false));
-      }
+      // Synchronize initial track states according to refs
+      mediaStream.getAudioTracks().forEach((t) => {
+        t.enabled = !isAudioMutedRef.current;
+      });
+      mediaStream.getVideoTracks().forEach((t) => {
+        t.enabled = !isVideoOffRef.current;
+      });
 
       streamRef.current = mediaStream;
       setStream(mediaStream);
-      setIsVideoOff(false);
       setIsLoading(false);
     } catch (err: unknown) {
       setIsLoading(false);
@@ -100,7 +104,7 @@ export function useLocalMedia(
         setError("Failed to access camera.");
       }
     }
-  }, [enabled, video, audio, isAudioMuted]);
+  }, [enabled, video, audio]);
 
   useEffect(() => {
     let isCancelled = false;
@@ -119,51 +123,38 @@ export function useLocalMedia(
     };
   }, [enabled, startMedia, stopAllTracks]);
 
-  // Independent microphone muting without reacquiring permissions
+  // Independent microphone muting without reacquiring permissions or affecting video
   const toggleAudio = useCallback(() => {
+    const nextMuted = !isAudioMuted;
+    setIsAudioMuted(nextMuted);
+    isAudioMutedRef.current = nextMuted;
+
     if (streamRef.current) {
       const audioTracks = streamRef.current.getAudioTracks();
-      if (audioTracks.length > 0) {
-        const nextMuted = !isAudioMuted;
-        audioTracks.forEach((t) => (t.enabled = !nextMuted));
-        setIsAudioMuted(nextMuted);
-      }
+      audioTracks.forEach((t) => {
+        t.enabled = !nextMuted;
+      });
     }
   }, [isAudioMuted]);
 
-  // Robust video toggle: stops track on disable for hardware privacy, reacquires on enable
+  // Independent camera toggle without touching audio tracks or resetting MediaStream
   const toggleVideo = useCallback(async () => {
     if (isTogglingVideoRef.current) return;
     isTogglingVideoRef.current = true;
 
     try {
-      if (!isVideoOff) {
-        // ── Turn Video OFF ──
-        if (streamRef.current) {
-          const videoTracks = streamRef.current.getVideoTracks();
+      const nextVideoOff = !isVideoOff;
+      setIsVideoOff(nextVideoOff);
+      isVideoOffRef.current = nextVideoOff;
+
+      if (streamRef.current) {
+        const videoTracks = streamRef.current.getVideoTracks();
+        if (videoTracks.length > 0) {
           videoTracks.forEach((track) => {
-            track.stop();
-            streamRef.current?.removeTrack(track);
+            track.enabled = !nextVideoOff;
           });
-
-          // Retain audio tracks in a new MediaStream instance to trigger React reactivity
-          const audioTracks = streamRef.current.getAudioTracks();
-          const newStream = new MediaStream(audioTracks);
-          streamRef.current = newStream;
-          setStream(newStream);
-        }
-        setIsVideoOff(true);
-      } else {
-        // ── Turn Video ON ──
-        // Check if there is an existing live video track
-        const existingLiveTracks =
-          streamRef.current?.getVideoTracks().filter((t) => t.readyState === "live") || [];
-
-        if (existingLiveTracks.length > 0) {
-          existingLiveTracks.forEach((t) => (t.enabled = true));
-          setIsVideoOff(false);
-        } else {
-          // Reacquire fresh video track from hardware
+        } else if (!nextVideoOff) {
+          // Reacquire video track from hardware if none exists
           setIsLoading(true);
           setError(null);
 
@@ -181,16 +172,10 @@ export function useLocalMedia(
           });
 
           const newVideoTrack = freshStream.getVideoTracks()[0];
-
-          if (newVideoTrack) {
-            const currentAudioTracks = streamRef.current
-              ? streamRef.current.getAudioTracks()
-              : [];
-
-            const updatedStream = new MediaStream([...currentAudioTracks, newVideoTrack]);
-            streamRef.current = updatedStream;
-            setStream(updatedStream);
-            setIsVideoOff(false);
+          if (newVideoTrack && streamRef.current) {
+            newVideoTrack.enabled = true;
+            streamRef.current.addTrack(newVideoTrack);
+            setStream(streamRef.current);
           }
         }
       }
@@ -207,6 +192,7 @@ export function useLocalMedia(
         setError("Failed to turn camera back on.");
       }
       setIsVideoOff(true);
+      isVideoOffRef.current = true;
     } finally {
       setIsLoading(false);
       isTogglingVideoRef.current = false;

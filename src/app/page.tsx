@@ -2,7 +2,7 @@ import { Suspense } from "react";
 import MiAmorApp from "@/components/MiAmorApp";
 
 export default function Home(props: {
-  searchParams: Promise<{ scene?: string; modal?: string }>;
+  searchParams: Promise<{ scene?: string; modal?: string; room?: string }>;
 }) {
   return (
     <Suspense fallback={null}>
@@ -14,7 +14,7 @@ export default function Home(props: {
 async function HomeContent({
   searchParams,
 }: {
-  searchParams: Promise<{ scene?: string; modal?: string }>;
+  searchParams: Promise<{ scene?: string; modal?: string; room?: string }>;
 }) {
   const params = await searchParams;
   return (
@@ -27,6 +27,7 @@ async function HomeContent({
             : "landing"
       }
       initialModalOpen={params?.modal === "1" || params?.modal === "true"}
+      initialRoomId={params?.room}
     />
   );
 }

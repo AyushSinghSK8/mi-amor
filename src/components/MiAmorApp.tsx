@@ -11,9 +11,11 @@ export type Scene = "landing" | "transitioning" | "garden" | "call";
 export default function MiAmorApp({
   initialScene = "landing",
   initialModalOpen = false,
+  initialRoomId,
 }: {
   initialScene?: Scene;
   initialModalOpen?: boolean;
+  initialRoomId?: string;
 }) {
   const [scene, setScene] = useState<Scene>(initialScene);
   const [isBloomComplete, setIsBloomComplete] = useState<boolean>(false);
@@ -129,6 +131,7 @@ export default function MiAmorApp({
         <VideoCallRoom
           onReturnToGarden={handleReturnToGarden}
           initialModalOpen={initialModalOpen}
+          initialRoomId={initialRoomId}
         />
       )}
 

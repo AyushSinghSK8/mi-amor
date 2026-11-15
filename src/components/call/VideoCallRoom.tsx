@@ -1,59 +1,110 @@
 "use client";
 
-import { useState } from "react";
-import { useLocalMedia } from "@/hooks/useLocalMedia";
+import { useState, useEffect, useCallback } from "react";
 import { useCallLayout } from "@/hooks/useCallLayout";
+import { useLiveKitRoom } from "@/hooks/useLiveKitRoom";
 import VideoParticipantPanel from "./VideoParticipantPanel";
 import CallControls from "./CallControls";
 import ArchitectureModal from "./ArchitectureModal";
-import { ParticipantInfo } from "./types";
 
 interface VideoCallRoomProps {
   onReturnToGarden: () => void;
   initialModalOpen?: boolean;
+  initialRoomId?: string;
 }
 
 export default function VideoCallRoom({
   onReturnToGarden,
   initialModalOpen = false,
+  initialRoomId,
 }: VideoCallRoomProps) {
+  // Determine or generate unique room ID with safe SSR hydration
+  const [roomId, setRoomId] = useState<string>(() => initialRoomId || "");
+
+  useEffect(() => {
+    if (!roomId) {
+      const params = new URLSearchParams(window.location.search);
+      const roomParam = params.get("room");
+      const chosen = roomParam || `amor-${Math.random().toString(36).substring(2, 8)}`;
+      queueMicrotask(() => {
+        setRoomId(chosen);
+      });
+    }
+  }, [roomId]);
+
+  // Keep URL updated with room ID for instant sharing
+  useEffect(() => {
+    if (typeof window !== "undefined" && roomId) {
+      const url = new URL(window.location.href);
+      if (url.searchParams.get("room") !== roomId) {
+        url.searchParams.set("room", roomId);
+        url.searchParams.set("scene", "call");
+        window.history.replaceState({}, "", url.toString());
+      }
+    }
+  }, [roomId]);
+
   const {
-    stream,
-    isLoading: isMediaLoading,
-    error: mediaError,
+    roomName,
+    inviteLink,
+    isLiveKitConfigured,
+    connectionStatus,
+    localParticipant,
+    remoteParticipant,
     isAudioMuted,
     isVideoOff,
+    error: mediaError,
     toggleAudio,
     toggleVideo,
+    disconnect,
     retry,
-  } = useLocalMedia({ enabled: true });
+  } = useLiveKitRoom({
+    enabled: true,
+    roomId,
+    participantName: "You",
+  });
 
   const { layout, toggleLayout, isAutoDetected } = useCallLayout();
   const [isInfoModalOpen, setIsInfoModalOpen] = useState<boolean>(initialModalOpen);
+  const [isInviteCopied, setIsInviteCopied] = useState<boolean>(false);
 
-  // Local participant
-  const localParticipant: ParticipantInfo = {
-    id: "local-user",
-    name: "You",
-    isLocal: true,
-    stream: stream,
-    hasAudio: !isAudioMuted,
-    hasVideo: !isVideoOff,
-    connectionStatus: stream ? "connected" : "connecting",
-  };
+  // Copy or share invitation link
+  const handleShareInvite = useCallback(async () => {
+    if (!inviteLink) return;
 
-  // Remote participant (waiting for peer connection in Phase 2)
-  const remoteParticipant: ParticipantInfo = {
-    id: "remote-partner",
-    name: "Partner",
-    isLocal: false,
-    stream: null,
-    hasAudio: true,
-    hasVideo: true,
-    connectionStatus: "waiting",
-  };
+    if (typeof navigator !== "undefined" && navigator.share) {
+      try {
+        await navigator.share({
+          title: "mi amor · Video Garden",
+          text: "Join me in our interactive video garden 💕",
+          url: inviteLink,
+        });
+        setIsInviteCopied(true);
+        setTimeout(() => setIsInviteCopied(false), 2500);
+        return;
+      } catch {
+        // Fallback to clipboard if user cancels or share fails
+      }
+    }
 
-  const isWebcamLive = Boolean(stream) && !isVideoOff;
+    if (typeof navigator !== "undefined" && navigator.clipboard) {
+      try {
+        await navigator.clipboard.writeText(inviteLink);
+        setIsInviteCopied(true);
+        setTimeout(() => setIsInviteCopied(false), 2500);
+      } catch (err) {
+        console.warn("Failed to copy link:", err);
+      }
+    }
+  }, [inviteLink]);
+
+  const handleLeaveCall = useCallback(() => {
+    disconnect();
+    onReturnToGarden();
+  }, [disconnect, onReturnToGarden]);
+
+  const isWebcamLive = Boolean(localParticipant.stream) && !isVideoOff;
+  const isMediaLoading = connectionStatus === "connecting" && !localParticipant.stream;
 
   return (
     <div
@@ -67,38 +118,73 @@ export default function VideoCallRoom({
     >
       {/* ── Top Bar ─────────────────────────────────────────────────── */}
       <header className="z-30 flex w-full max-w-6xl items-center justify-between px-1 pt-1 pb-2 min-w-0 shrink-0">
-        <div className="flex items-center gap-1.5 shrink-0 min-w-0">
+        <div className="flex items-center gap-2 shrink-0 min-w-0">
           <p className="text-xs uppercase tracking-[0.25em] text-[var(--accent-gold)] font-medium truncate">
             mi amor
           </p>
           <span className="hidden sm:inline text-[10px] text-[var(--text-muted)] tracking-wider">
-            · Video Garden
+            · Room: {roomName}
           </span>
         </div>
 
-        {/* Layout and Connection Status Badges */}
+        {/* Layout, Share and Connection Status Badges */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          {/* Quick Copy Link pill */}
+          <button
+            onClick={handleShareInvite}
+            title="Click to copy invitation link"
+            className={`flex items-center gap-1.5 rounded-full px-2 sm:px-3 py-1 text-[9px] sm:text-xs font-light transition-all cursor-pointer ${
+              isInviteCopied
+                ? "bg-[rgba(0,184,148,0.2)] text-[#00b894] border border-[#00b894]"
+                : "border border-[rgba(253,203,110,0.25)] bg-[rgba(253,203,110,0.08)] text-[var(--accent-gold)] hover:bg-[rgba(253,203,110,0.18)]"
+            }`}
+          >
+            {isInviteCopied ? (
+              <span>✓ Link Copied!</span>
+            ) : (
+              <>
+                <svg
+                  xmlns="http://www.w3.org/2000/svg"
+                  width="11"
+                  height="11"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                >
+                  <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+                  <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+                </svg>
+                <span className="hidden sm:inline">Invite Partner</span>
+                <span className="sm:hidden">Share</span>
+              </>
+            )}
+          </button>
+
+          {/* Camera Status */}
           <div className="flex items-center gap-1 sm:gap-1.5 rounded-full border border-[rgba(253,203,110,0.2)] bg-[rgba(10,6,18,0.5)] px-2 sm:px-3 py-1 text-[10px] sm:text-xs text-[var(--text-secondary)]">
             <span
-              className={`h-2 w-2 rounded-full ${isWebcamLive
-                ? "bg-emerald-400"
-                : isMediaLoading
-                  ? "bg-amber-400 animate-pulse"
-                  : "bg-neutral-500"
-                }`}
+              className={`h-2 w-2 rounded-full ${
+                isWebcamLive
+                  ? "bg-emerald-400"
+                  : isMediaLoading
+                    ? "bg-amber-400 animate-pulse"
+                    : "bg-neutral-500"
+              }`}
             />
             <span className="hidden sm:inline">
               {isMediaLoading
-                ? "Camera Starting..."
+                ? "Connecting..."
                 : isWebcamLive
                   ? "Webcam Active"
                   : "Camera Off"}
             </span>
             <span className="sm:hidden text-[9px]">
-              {isMediaLoading ? "Starting..." : isWebcamLive ? "Active" : "Off"}
+              {isMediaLoading ? "Connecting..." : isWebcamLive ? "Active" : "Off"}
             </span>
           </div>
 
+          {/* Layout switcher */}
           <div
             onClick={toggleLayout}
             title="Click to toggle layout"
@@ -110,6 +196,24 @@ export default function VideoCallRoom({
         </div>
       </header>
 
+      {/* ── LiveKit Environment Credentials Notice (if not yet configured) ── */}
+      {!isLiveKitConfigured && (
+        <div className="z-40 mb-2 flex w-full max-w-xl items-center justify-between gap-2.5 rounded-2xl border border-[rgba(253,203,110,0.3)] bg-[rgba(253,203,110,0.06)] px-3.5 py-1.5 text-[11px] text-[var(--text-secondary)] backdrop-blur-md shadow-md min-w-0 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="shrink-0 text-xs">✨</span>
+            <p className="text-[10px] sm:text-[11px] text-[var(--text-muted)] truncate">
+              <strong className="text-[var(--accent-gold)] font-medium">Local Preview:</strong> Add LiveKit credentials in <code className="text-[var(--text-primary)]">.env.local</code> for 2-device calling.
+            </p>
+          </div>
+          <button
+            onClick={() => setIsInfoModalOpen(true)}
+            className="shrink-0 rounded-full border border-[rgba(253,203,110,0.35)] bg-[rgba(253,203,110,0.15)] px-2.5 py-0.5 text-[9px] font-medium text-[var(--accent-gold)] hover:bg-[rgba(253,203,110,0.25)] transition-colors cursor-pointer"
+          >
+            Info
+          </button>
+        </div>
+      )}
+
       {/* ── Camera Permission / Device Notice (if any error) ────────── */}
       {mediaError && (
         <div className="z-40 mb-2 flex w-full max-w-xl items-center justify-between gap-3 rounded-2xl border border-[rgba(232,67,147,0.4)] bg-[rgba(232,67,147,0.15)] px-4 py-2 text-xs text-[var(--text-primary)] backdrop-blur-md shadow-lg min-w-0 shrink-0">
@@ -119,7 +223,7 @@ export default function VideoCallRoom({
           </div>
           <button
             onClick={retry}
-            className="shrink-0 rounded-full border border-[rgba(253,203,110,0.4)] bg-[rgba(253,203,110,0.2)] px-2.5 py-0.5 text-[10px] sm:text-[11px] font-medium text-[var(--text-primary)] hover:bg-[rgba(253,203,110,0.3)] transition-colors"
+            className="shrink-0 rounded-full border border-[rgba(253,203,110,0.4)] bg-[rgba(253,203,110,0.2)] px-2.5 py-0.5 text-[10px] sm:text-[11px] font-medium text-[var(--text-primary)] hover:bg-[rgba(253,203,110,0.3)] transition-colors cursor-pointer"
           >
             Retry
           </button>
@@ -140,6 +244,8 @@ export default function VideoCallRoom({
             <VideoParticipantPanel
               participant={remoteParticipant}
               className="h-full w-full max-w-full min-h-[140px] max-h-[72vh] md:aspect-auto"
+              onCopyInvite={handleShareInvite}
+              isInviteCopied={isInviteCopied}
             />
           </div>
         ) : (
@@ -149,6 +255,8 @@ export default function VideoCallRoom({
             <VideoParticipantPanel
               participant={remoteParticipant}
               className="h-full w-full max-w-full"
+              onCopyInvite={handleShareInvite}
+              isInviteCopied={isInviteCopied}
             />
 
             {/* Floating Picture-in-Picture: Local User */}
@@ -164,7 +272,7 @@ export default function VideoCallRoom({
       </main>
 
       {/* ── Bottom Controls Bar ───────────────────────────────────────── */}
-      <footer className="z-30 flex w-full items-center justify-center pt-2 pb-1 min-w-0">
+      <footer className="z-30 flex w-full items-center justify-center pt-2 pb-1 min-w-0 shrink-0">
         <CallControls
           isAudioMuted={isAudioMuted}
           isVideoOff={isVideoOff}
@@ -172,8 +280,10 @@ export default function VideoCallRoom({
           onToggleAudio={toggleAudio}
           onToggleVideo={toggleVideo}
           onToggleLayout={toggleLayout}
-          onLeaveCall={onReturnToGarden}
+          onLeaveCall={handleLeaveCall}
           onOpenInfo={() => setIsInfoModalOpen(true)}
+          onCopyInvite={handleShareInvite}
+          isInviteCopied={isInviteCopied}
         />
       </footer>
 

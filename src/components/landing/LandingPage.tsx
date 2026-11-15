@@ -9,7 +9,7 @@ interface LandingPageProps {
 
 /**
  * Full-screen landing page with title, tagline, and a "Begin" button.
- * The whole screen is the visual — no nav, no footer.
+ * Visually balanced across desktop and mobile screens with intentional optical centering.
  */
 export default function LandingPage({ onBegin }: LandingPageProps) {
   const [isTransitioning, setIsTransitioning] = useState(false);
@@ -38,39 +38,44 @@ export default function LandingPage({ onBegin }: LandingPageProps) {
   }, [isTransitioning, onBegin]);
 
   return (
-    <section className="landing-bg relative flex min-h-screen flex-col items-center justify-center overflow-hidden">
+    <section className="landing-bg relative flex min-h-[100dvh] w-full flex-col items-center justify-center overflow-hidden select-none pb-12 sm:pb-16">
       {/* Ambient particles */}
       <Fireflies count={35} />
 
-      {/* ─── Content ──────────────────────────────────────────────── */}
+      {/* ─── Centered Content Container ───────────────────────────── */}
       <div
         ref={contentRef}
-        className="relative z-10 flex flex-col items-center gap-8 px-6 text-center transition-all"
+        className="relative z-10 flex flex-col items-center text-center px-6 transition-all"
       >
-        {/* Title */}
-        <h1 className="glow-text text-5xl font-light tracking-widest text-[var(--text-primary)] sm:text-7xl md:text-8xl select-none">
-          mi amor
-        </h1>
+        {/* Title & Tagline Group */}
+        <div className="flex flex-col items-center gap-3 sm:gap-4">
+          <h1 className="glow-text text-5xl font-light tracking-widest text-[var(--text-primary)] sm:text-7xl md:text-8xl select-none mr-[-0.1em] pl-[0.1em]">
+            mi amor
+          </h1>
 
-        {/* Tagline */}
-        <p className="max-w-md text-base font-light tracking-wide text-[var(--text-secondary)] opacity-70 sm:text-lg">
-          a little world made for us
-        </p>
+          <p className="max-w-md text-base sm:text-lg font-light tracking-wide text-[var(--text-secondary)] opacity-75">
+            a little world made for us
+          </p>
+        </div>
 
-        {/* Divider dot */}
-        <span className="block h-1 w-1 rounded-full bg-[var(--accent-gold)] opacity-50" />
+        {/* Delicate Golden Divider Accent with Symmetrical Spacing */}
+        <div className="my-7 sm:my-8 flex items-center justify-center" aria-hidden="true">
+          <span className="block h-1.5 w-1.5 rounded-full bg-[var(--accent-gold)] shadow-[0_0_8px_var(--accent-gold)] opacity-60" />
+        </div>
 
-        {/* Begin button */}
+        {/* Begin Button */}
         <button
           onClick={handleBegin}
           disabled={isTransitioning}
-          className="btn-begin mt-4 cursor-pointer rounded-full px-10 py-3 text-sm uppercase tracking-[0.25em] transition-all sm:px-14 sm:py-4 sm:text-base disabled:pointer-events-none"
+          className="btn-begin cursor-pointer rounded-full px-10 py-3 sm:px-14 sm:py-3.5 text-sm sm:text-base font-light uppercase tracking-[0.25em] transition-all disabled:pointer-events-none active:scale-95 shadow-[0_0_20px_rgba(232,67,147,0.18)] hover:shadow-[0_0_35px_rgba(253,203,110,0.4)]"
         >
-          Begin
+          <span className="inline-block tracking-[0.25em] mr-[-0.25em]">
+            Begin
+          </span>
         </button>
       </div>
 
-      {/* ─── Bottom fade ──────────────────────────────────────────── */}
+      {/* ─── Bottom atmospheric vignette fade ──────────────────────── */}
       <div className="pointer-events-none absolute bottom-0 left-0 right-0 h-32 bg-gradient-to-t from-[var(--bg-deep)] to-transparent" />
     </section>
   );

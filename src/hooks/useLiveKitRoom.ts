@@ -1,0 +1,413 @@
+"use client";
+
+import { useState, useEffect, useRef, useCallback } from "react";
+import {
+  Room,
+  RoomEvent,
+  Track,
+  RemoteTrack,
+  RemoteTrackPublication,
+  RemoteParticipant,
+  ConnectionState,
+} from "livekit-client";
+import { ParticipantInfo, CallConnectionStatus } from "@/components/call/types";
+
+export interface UseLiveKitRoomOptions {
+  enabled: boolean;
+  roomId: string;
+  participantName?: string;
+}
+
+export interface UseLiveKitRoomReturn {
+  roomName: string;
+  inviteLink: string;
+  isLiveKitConfigured: boolean;
+  connectionStatus: CallConnectionStatus;
+  localParticipant: ParticipantInfo;
+  remoteParticipant: ParticipantInfo;
+  isAudioMuted: boolean;
+  isVideoOff: boolean;
+  error: string | null;
+  toggleAudio: () => void;
+  toggleVideo: () => Promise<void>;
+  disconnect: () => void;
+  retry: () => void;
+}
+
+/**
+ * useLiveKitRoom: Complete LiveKit WebRTC Real-Time Two-Person Calling Hook
+ *
+ * Handles:
+ * - Server token acquisition from /api/livekit/token
+ * - WebRTC room connection, disconnection, and reconnection
+ * - Local camera and microphone publishing with strict independent toggling
+ * - Remote participant discovery, video/audio track subscription, and departure
+ * - Graceful fallback to local preview if environment credentials are not yet configured
+ */
+export function useLiveKitRoom({
+  enabled,
+  roomId,
+  participantName = "You",
+}: UseLiveKitRoomOptions): UseLiveKitRoomReturn {
+  const [isLiveKitConfigured, setIsLiveKitConfigured] = useState<boolean>(true);
+  const [connectionStatus, setConnectionStatus] = useState<CallConnectionStatus>("idle");
+  const [error, setError] = useState<string | null>(null);
+
+  const [isAudioMuted, setIsAudioMuted] = useState<boolean>(false);
+  const [isVideoOff, setIsVideoOff] = useState<boolean>(false);
+
+  const [localParticipant, setLocalParticipant] = useState<ParticipantInfo>({
+    id: "local-user",
+    name: participantName,
+    isLocal: true,
+    stream: null,
+    hasAudio: true,
+    hasVideo: true,
+    connectionStatus: "connecting",
+  });
+
+  const [remoteParticipant, setRemoteParticipant] = useState<ParticipantInfo>({
+    id: "remote-partner",
+    name: "Partner",
+    isLocal: false,
+    stream: null,
+    hasAudio: true,
+    hasVideo: true,
+    connectionStatus: "waiting",
+  });
+
+  const roomRef = useRef<Room | null>(null);
+  const localStreamRef = useRef<MediaStream | null>(null);
+  const remoteTracksRef = useRef<{
+    videoTrack?: RemoteTrack;
+    audioTrack?: RemoteTrack;
+  }>({});
+  const isConnectingRef = useRef<boolean>(false);
+  const audioElementRef = useRef<HTMLAudioElement | null>(null);
+
+  // Compute absolute shareable invitation link
+  const inviteLink =
+    typeof window !== "undefined"
+      ? `${window.location.origin}/?scene=call&room=${encodeURIComponent(roomId)}`
+      : "";
+
+  // Helper to construct local MediaStream from room's published tracks
+  const updateLocalStreamFromRoom = useCallback((room: Room) => {
+    const videoPub = Array.from(room.localParticipant.videoTrackPublications.values())[0];
+    const audioPub = Array.from(room.localParticipant.audioTrackPublications.values())[0];
+
+    const tracks: MediaStreamTrack[] = [];
+    if (videoPub?.track?.mediaStreamTrack) {
+      tracks.push(videoPub.track.mediaStreamTrack);
+    }
+    if (audioPub?.track?.mediaStreamTrack) {
+      tracks.push(audioPub.track.mediaStreamTrack);
+    }
+
+    if (tracks.length > 0) {
+      const stream = new MediaStream(tracks);
+      localStreamRef.current = stream;
+      setLocalParticipant((prev) => ({
+        ...prev,
+        stream,
+        hasAudio: !room.localParticipant.isMicrophoneEnabled ? false : true,
+        hasVideo: !room.localParticipant.isCameraEnabled ? false : true,
+        connectionStatus: "connected",
+      }));
+    }
+  }, []);
+
+  // Helper to construct remote MediaStream from subscribed tracks
+  const updateRemoteStream = useCallback((participant: RemoteParticipant) => {
+    const tracks: MediaStreamTrack[] = [];
+    if (remoteTracksRef.current.videoTrack?.mediaStreamTrack) {
+      tracks.push(remoteTracksRef.current.videoTrack.mediaStreamTrack);
+    }
+    if (remoteTracksRef.current.audioTrack?.mediaStreamTrack) {
+      tracks.push(remoteTracksRef.current.audioTrack.mediaStreamTrack);
+    }
+
+    const stream = tracks.length > 0 ? new MediaStream(tracks) : null;
+    const hasActiveVideo = Boolean(remoteTracksRef.current.videoTrack && !remoteTracksRef.current.videoTrack.isMuted);
+    const hasActiveAudio = Boolean(remoteTracksRef.current.audioTrack && !remoteTracksRef.current.audioTrack.isMuted);
+
+    setRemoteParticipant({
+      id: participant.identity,
+      name: participant.name || "Partner",
+      isLocal: false,
+      stream,
+      hasAudio: hasActiveAudio,
+      hasVideo: hasActiveVideo,
+      connectionStatus: "connected",
+    });
+  }, []);
+
+  // Connect to LiveKit Room
+  const connectToRoom = useCallback(async () => {
+    if (!enabled || !roomId || isConnectingRef.current) return;
+    isConnectingRef.current = true;
+    setError(null);
+    setConnectionStatus("connecting");
+
+    try {
+      // 1. Fetch access token from server endpoint
+      const tokenRes = await fetch(
+        `/api/livekit/token?room=${encodeURIComponent(roomId)}&name=${encodeURIComponent(participantName)}`,
+      );
+
+      if (!tokenRes.ok) {
+        throw new Error(`Token request failed with status ${tokenRes.status}`);
+      }
+
+      const tokenData = await tokenRes.json();
+
+      // Check if credentials are configured on server
+      if (tokenData.configured === false) {
+        setIsLiveKitConfigured(false);
+        setConnectionStatus("ready");
+
+        // Fallback: Start local preview camera so local UI works seamlessly
+        try {
+          const fallbackStream = await navigator.mediaDevices.getUserMedia({
+            video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: "user" },
+            audio: true,
+          });
+          localStreamRef.current = fallbackStream;
+          setLocalParticipant((prev) => ({
+            ...prev,
+            stream: fallbackStream,
+            connectionStatus: "connected",
+          }));
+        } catch {
+          // Ignore fallback device error if permissions not granted
+        }
+
+        isConnectingRef.current = false;
+        return;
+      }
+
+      setIsLiveKitConfigured(true);
+
+      // 2. Instantiate LiveKit Client Room
+      const room = new Room({
+        adaptiveStream: true,
+        dynacast: true,
+        videoCaptureDefaults: {
+          resolution: { width: 1280, height: 720, frameRate: 30 },
+          facingMode: "user",
+        },
+        publishDefaults: {
+          simulcast: true,
+        },
+      });
+      roomRef.current = room;
+
+      // ── Event Handlers ──
+      room.on(RoomEvent.Connected, () => {
+        setConnectionStatus("connected");
+      });
+
+      room.on(RoomEvent.Reconnecting, () => {
+        setConnectionStatus("connecting");
+      });
+
+      room.on(RoomEvent.Reconnected, () => {
+        setConnectionStatus("connected");
+      });
+
+      room.on(RoomEvent.Disconnected, () => {
+        setConnectionStatus("idle");
+      });
+
+      // Remote Participant Connected
+      room.on(RoomEvent.ParticipantConnected, (participant: RemoteParticipant) => {
+        setRemoteParticipant((prev) => ({
+          ...prev,
+          id: participant.identity,
+          name: participant.name || "Partner",
+          connectionStatus: "connected",
+        }));
+      });
+
+      // Remote Participant Disconnected
+      room.on(RoomEvent.ParticipantDisconnected, () => {
+        remoteTracksRef.current = {};
+        setRemoteParticipant({
+          id: "remote-partner",
+          name: "Partner",
+          isLocal: false,
+          stream: null,
+          hasAudio: true,
+          hasVideo: true,
+          connectionStatus: "waiting",
+        });
+      });
+
+      // Remote Track Subscribed
+      room.on(
+        RoomEvent.TrackSubscribed,
+        (track: RemoteTrack, _publication: RemoteTrackPublication, participant: RemoteParticipant) => {
+          if (track.kind === Track.Kind.Video) {
+            remoteTracksRef.current.videoTrack = track;
+          } else if (track.kind === Track.Kind.Audio) {
+            remoteTracksRef.current.audioTrack = track;
+            // Attach to dedicated audio element for reliable mobile playback
+            if (!audioElementRef.current) {
+              audioElementRef.current = new Audio();
+              audioElementRef.current.autoplay = true;
+            }
+            track.attach(audioElementRef.current);
+          }
+          updateRemoteStream(participant);
+        },
+      );
+
+      // Remote Track Unsubscribed
+      room.on(
+        RoomEvent.TrackUnsubscribed,
+        (track: RemoteTrack, _publication: RemoteTrackPublication, participant: RemoteParticipant) => {
+          if (track.kind === Track.Kind.Video) {
+            remoteTracksRef.current.videoTrack = undefined;
+          } else if (track.kind === Track.Kind.Audio) {
+            remoteTracksRef.current.audioTrack = undefined;
+          }
+          updateRemoteStream(participant);
+        },
+      );
+
+      // Track Muted / Unmuted
+      room.on(RoomEvent.TrackMuted, (_pub, participant) => {
+        if (!participant.isLocal) {
+          updateRemoteStream(participant as RemoteParticipant);
+        }
+      });
+
+      room.on(RoomEvent.TrackUnmuted, (_pub, participant) => {
+        if (!participant.isLocal) {
+          updateRemoteStream(participant as RemoteParticipant);
+        }
+      });
+
+      // 3. Connect to room
+      await room.connect(tokenData.url, tokenData.token);
+
+      // 4. Publish local audio and video tracks
+      await room.localParticipant.enableCameraAndMicrophone();
+      updateLocalStreamFromRoom(room);
+
+      // Check if remote participants already in room
+      const existingRemote = Array.from(room.remoteParticipants.values())[0];
+      if (existingRemote) {
+        setRemoteParticipant((prev) => ({
+          ...prev,
+          id: existingRemote.identity,
+          name: existingRemote.name || "Partner",
+          connectionStatus: "connected",
+        }));
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to connect to video call";
+      setError(msg);
+      setConnectionStatus("error");
+    } finally {
+      isConnectingRef.current = false;
+    }
+  }, [enabled, roomId, participantName, updateLocalStreamFromRoom, updateRemoteStream]);
+
+  // Clean disconnect
+  const disconnect = useCallback(() => {
+    if (roomRef.current && roomRef.current.state !== ConnectionState.Disconnected) {
+      roomRef.current.disconnect();
+      roomRef.current = null;
+    }
+
+    if (localStreamRef.current) {
+      localStreamRef.current.getTracks().forEach((t) => t.stop());
+      localStreamRef.current = null;
+    }
+
+    if (audioElementRef.current) {
+      audioElementRef.current.srcObject = null;
+      audioElementRef.current = null;
+    }
+
+    remoteTracksRef.current = {};
+    setConnectionStatus("idle");
+    setLocalParticipant((prev) => ({ ...prev, stream: null, connectionStatus: "waiting" }));
+    setRemoteParticipant((prev) => ({ ...prev, stream: null, connectionStatus: "waiting" }));
+  }, []);
+
+  // Connect on mount when enabled
+  useEffect(() => {
+    let isCancelled = false;
+
+    if (enabled) {
+      queueMicrotask(() => {
+        if (!isCancelled) {
+          void connectToRoom();
+        }
+      });
+    }
+
+    return () => {
+      isCancelled = true;
+      disconnect();
+    };
+  }, [enabled, connectToRoom, disconnect]);
+
+  // Independent audio mute toggle
+  const toggleAudio = useCallback(() => {
+    const nextMuted = !isAudioMuted;
+    setIsAudioMuted(nextMuted);
+
+    if (roomRef.current?.localParticipant) {
+      void roomRef.current.localParticipant.setMicrophoneEnabled(!nextMuted);
+    } else if (localStreamRef.current) {
+      // Fallback local stream mute
+      localStreamRef.current.getAudioTracks().forEach((t) => {
+        t.enabled = !nextMuted;
+      });
+    }
+
+    setLocalParticipant((prev) => ({ ...prev, hasAudio: !nextMuted }));
+  }, [isAudioMuted]);
+
+  // Independent camera toggle
+  const toggleVideo = useCallback(async () => {
+    const nextVideoOff = !isVideoOff;
+    setIsVideoOff(nextVideoOff);
+
+    try {
+      if (roomRef.current?.localParticipant) {
+        await roomRef.current.localParticipant.setCameraEnabled(!nextVideoOff);
+        updateLocalStreamFromRoom(roomRef.current);
+      } else if (localStreamRef.current) {
+        // Fallback local stream video toggle
+        localStreamRef.current.getVideoTracks().forEach((t) => {
+          t.enabled = !nextVideoOff;
+        });
+      }
+
+      setLocalParticipant((prev) => ({ ...prev, hasVideo: !nextVideoOff }));
+    } catch (err) {
+      console.warn("Camera toggle failed:", err);
+      setIsVideoOff(!nextVideoOff);
+    }
+  }, [isVideoOff, updateLocalStreamFromRoom]);
+
+  return {
+    roomName: roomId,
+    inviteLink,
+    isLiveKitConfigured,
+    connectionStatus,
+    localParticipant,
+    remoteParticipant,
+    isAudioMuted,
+    isVideoOff,
+    error,
+    toggleAudio,
+    toggleVideo,
+    disconnect,
+    retry: connectToRoom,
+  };
+}

@@ -2,14 +2,17 @@
 
 import { useEffect, useRef, useCallback } from "react";
 import * as THREE from "three";
-import { LilyumEngine } from "./LilyumEngine";
+import { FlowerType, FlowerModel } from "./flowers/types";
+import { createFlowerModel } from "./flowers/FlowerFactory";
 
 interface FlowerGardenProps {
+  flowerType?: FlowerType;
   onBloomComplete?: () => void;
   initialTime?: number;
 }
 
 export default function FlowerGarden({
+  flowerType = "lily",
   onBloomComplete,
   initialTime = 0,
 }: FlowerGardenProps) {
@@ -60,9 +63,9 @@ export default function FlowerGarden({
     // Geometric center of the subject: Y = +35 (balances top rings and bottom mound)
     const COMP_CENTER_Y = 35;
 
-    // ── Instantiate Lilyum Engine (One Complete Faithful Lily) ──────
-    const lilyEngine = new LilyumEngine();
-    scene.add(lilyEngine.group);
+    // ── Instantiate Flower Model (Faithful Lily or Selected Garden Flower) ──
+    const flowerModel: FlowerModel = createFlowerModel(flowerType, { isGardenScene: true });
+    scene.add(flowerModel.group);
 
     // ── Orthographic Camera (Aspect-Correct Responsive Framing) ────
     const camera = new THREE.OrthographicCamera(-500, 500, 500, -500, 0.1, 4000);
@@ -102,10 +105,12 @@ export default function FlowerGarden({
 
       // Dynamically scale pointillism particle size with display resolution
       const pixelScale = Math.max(0.65, Math.min(2.0, ch / 1080));
-      lilyEngine.setMaterialSizes(3.4 * pixelScale, 11.0 * pixelScale);
+      flowerModel.setMaterialSizes(3.4 * pixelScale, 11.0 * pixelScale);
 
       // Pass viewport to engine so ambient dust fills 100% of screen
-      lilyEngine.setViewport(viewW, viewH, COMP_CENTER_Y);
+      if (flowerModel.setViewport) {
+        flowerModel.setViewport(viewW, viewH, COMP_CENTER_Y);
+      }
     };
 
     updateCameraAspect();
@@ -127,7 +132,7 @@ export default function FlowerGarden({
       }
 
       // Update particle lifecycle
-      lilyEngine.update(t);
+      flowerModel.update(t);
 
       // Notify parent when bloom lifecycle completes (T_B1 = 15.0s)
       if (!bloomFiredRef.current && t >= 15.0) {
@@ -140,13 +145,13 @@ export default function FlowerGarden({
 
     // Immediate first render
     if (fixedTimestamp !== null) {
-      lilyEngine.update(fixedTimestamp);
+      flowerModel.update(fixedTimestamp);
       if (fixedTimestamp >= 15.0 && !bloomFiredRef.current) {
         bloomFiredRef.current = true;
         onBloomComplete?.();
       }
     } else {
-      lilyEngine.update(initTime);
+      flowerModel.update(initTime);
       if (initTime >= 15.0 && !bloomFiredRef.current) {
         bloomFiredRef.current = true;
         onBloomComplete?.();
@@ -163,13 +168,13 @@ export default function FlowerGarden({
     cleanupRef.current = () => {
       cancelAnimationFrame(frameId);
       window.removeEventListener("resize", updateCameraAspect);
-      lilyEngine.dispose();
+      flowerModel.dispose();
       renderer.dispose();
       if (container.contains(renderer.domElement)) {
         container.removeChild(renderer.domElement);
       }
     };
-  }, [onBloomComplete, initialTime]);
+  }, [flowerType, onBloomComplete, initialTime]);
 
   useEffect(() => {
     init();

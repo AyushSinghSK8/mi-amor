@@ -1,7 +1,9 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, memo } from "react";
 import { ParticipantInfo } from "./types";
+import { HandTrackingResult } from "@/lib/handTracking/types";
+import HandDebugOverlay from "./HandDebugOverlay";
 
 interface VideoParticipantPanelProps {
   participant: ParticipantInfo;
@@ -9,14 +11,22 @@ interface VideoParticipantPanelProps {
   isFloating?: boolean;
   onCopyInvite?: () => void;
   isInviteCopied?: boolean;
+  onVideoRef?: (el: HTMLVideoElement | null) => void;
+  latestTrackingResultRef?: React.RefObject<HandTrackingResult | null>;
+  isDebugActive?: boolean;
+  enablePrediction?: boolean;
 }
 
-export default function VideoParticipantPanel({
+function VideoParticipantPanelComponent({
   participant,
   className = "",
   isFloating = false,
   onCopyInvite,
   isInviteCopied = false,
+  onVideoRef,
+  latestTrackingResultRef,
+  isDebugActive = false,
+  enablePrediction = true,
 }: VideoParticipantPanelProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
 
@@ -28,6 +38,18 @@ export default function VideoParticipantPanel({
         ?.getVideoTracks()
         .some((t) => t.enabled && t.readyState === "live"),
     );
+
+  // Notify parent of the local video element for hand tracking
+  useEffect(() => {
+    if (participant.isLocal && onVideoRef) {
+      onVideoRef(videoRef.current);
+    }
+    return () => {
+      if (participant.isLocal && onVideoRef) {
+        onVideoRef(null);
+      }
+    };
+  }, [participant.isLocal, onVideoRef]);
 
   // Synchronize MediaStream with video element and manage playback
   useEffect(() => {
@@ -152,13 +174,21 @@ export default function VideoParticipantPanel({
         </div>
       )}
 
-      {/* ── Future MediaPipe 3D Hand Tracking Layer ────────────────────── */}
+      {/* ── Hand Tracking Debug & Interaction Layer ────────────────────── */}
       <div
         id={`hand-layer-${participant.id}`}
-        className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center"
+        className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center overflow-hidden"
         aria-hidden="true"
       >
-        {/* Architectural hook for MediaPipe 3D hand flowers */}
+        {participant.isLocal &&
+          isDebugActive &&
+          latestTrackingResultRef &&
+          hasActiveVideoStream && (
+            <HandDebugOverlay
+              latestResultRef={latestTrackingResultRef}
+              enablePrediction={enablePrediction}
+            />
+          )}
       </div>
 
       {/* ── Header Badges ──────────────────────────────────────────────── */}
@@ -204,3 +234,6 @@ export default function VideoParticipantPanel({
     </div>
   );
 }
+
+const VideoParticipantPanel = memo(VideoParticipantPanelComponent);
+export default VideoParticipantPanel;

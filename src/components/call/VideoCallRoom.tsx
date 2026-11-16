@@ -3,9 +3,11 @@
 import { useState, useEffect, useCallback } from "react";
 import { useCallLayout } from "@/hooks/useCallLayout";
 import { useLiveKitRoom } from "@/hooks/useLiveKitRoom";
+import { useHandTracking } from "@/hooks/useHandTracking";
 import VideoParticipantPanel from "./VideoParticipantPanel";
 import CallControls from "./CallControls";
 import ArchitectureModal from "./ArchitectureModal";
+import HandTrackingIndicator from "./HandTrackingIndicator";
 
 interface VideoCallRoomProps {
   onReturnToGarden: () => void;
@@ -67,8 +69,25 @@ export default function VideoCallRoom({
   const { layout, toggleLayout, isAutoDetected } = useCallLayout();
   const [isInfoModalOpen, setIsInfoModalOpen] = useState<boolean>(initialModalOpen);
   const [isInviteCopied, setIsInviteCopied] = useState<boolean>(false);
+  const [localVideoEl, setLocalVideoEl] = useState<HTMLVideoElement | null>(null);
+  const [isDebugActive, setIsDebugActive] = useState<boolean>(false);
 
-  // Copy or share invitation link
+  const isWebcamLive = Boolean(localParticipant.stream) && !isVideoOff;
+  const isMediaLoading = connectionStatus === "connecting" && !localParticipant.stream;
+
+  // MediaPipe Hand Tracking (Active ONLY within Video Call Room)
+  const {
+    status: trackingStatus,
+    errorMessage: trackingError,
+    handsCount,
+    fps: trackingFps,
+    latestResultRef,
+    isGpuAccelerated,
+    activeGesture,
+  } = useHandTracking({
+    videoElement: localVideoEl,
+    enabled: isWebcamLive,
+  });
   const handleShareInvite = useCallback(async () => {
     if (!inviteLink) return;
 
@@ -102,9 +121,6 @@ export default function VideoCallRoom({
     disconnect();
     onReturnToGarden();
   }, [disconnect, onReturnToGarden]);
-
-  const isWebcamLive = Boolean(localParticipant.stream) && !isVideoOff;
-  const isMediaLoading = connectionStatus === "connecting" && !localParticipant.stream;
 
   return (
     <div
@@ -184,6 +200,18 @@ export default function VideoCallRoom({
             </span>
           </div>
 
+          {/* Hand Tracking Status & Debug Toggle */}
+          <HandTrackingIndicator
+            status={trackingStatus}
+            handsCount={handsCount}
+            fps={trackingFps}
+            isGpuAccelerated={isGpuAccelerated}
+            isDebugActive={isDebugActive}
+            onToggleDebug={() => setIsDebugActive((prev) => !prev)}
+            errorMessage={trackingError}
+            activeGesture={activeGesture}
+          />
+
           {/* Layout switcher */}
           <div
             onClick={toggleLayout}
@@ -239,6 +267,9 @@ export default function VideoCallRoom({
             <VideoParticipantPanel
               participant={localParticipant}
               className="h-full w-full max-w-full min-h-[140px] max-h-[72vh] md:aspect-auto"
+              onVideoRef={setLocalVideoEl}
+              latestTrackingResultRef={latestResultRef}
+              isDebugActive={isDebugActive}
             />
             {/* Remote participant */}
             <VideoParticipantPanel
@@ -265,6 +296,9 @@ export default function VideoCallRoom({
                 participant={localParticipant}
                 className="h-full w-full"
                 isFloating={true}
+                onVideoRef={setLocalVideoEl}
+                latestTrackingResultRef={latestResultRef}
+                isDebugActive={isDebugActive}
               />
             </div>
           </div>

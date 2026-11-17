@@ -164,6 +164,7 @@ export default function MiAmorApp({
           onReturnToGarden={handleReturnToGarden}
           initialModalOpen={initialModalOpen}
           initialRoomId={initialRoomId}
+          initialSelectedFlower={selectedFlower}
         />
       )}
 

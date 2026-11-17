@@ -1,24 +1,38 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { useCallLayout } from "@/hooks/useCallLayout";
 import { useLiveKitRoom } from "@/hooks/useLiveKitRoom";
 import { useHandTracking } from "@/hooks/useHandTracking";
+import { FlowerType } from "@/components/garden/flowers/types";
+import { TwoHandGestureDetector } from "@/lib/handTracking/twoHandGestureDetector";
+import { HandTrackingResult } from "@/lib/handTracking/types";
 import VideoParticipantPanel from "./VideoParticipantPanel";
 import CallControls from "./CallControls";
 import ArchitectureModal from "./ArchitectureModal";
 import HandTrackingIndicator from "./HandTrackingIndicator";
 
+const FLOWER_ORDER: FlowerType[] = ["lily", "rose", "daisy", "tulip"];
+
+const FLOWER_EMOJIS: Record<FlowerType, string> = {
+  lily: "🌸",
+  rose: "🌹",
+  daisy: "🌼",
+  tulip: "🌷",
+};
+
 interface VideoCallRoomProps {
   onReturnToGarden: () => void;
   initialModalOpen?: boolean;
   initialRoomId?: string;
+  initialSelectedFlower?: FlowerType;
 }
 
 export default function VideoCallRoom({
   onReturnToGarden,
   initialModalOpen = false,
   initialRoomId,
+  initialSelectedFlower = "lily",
 }: VideoCallRoomProps) {
   // Determine or generate unique room ID with safe SSR hydration
   const [roomId, setRoomId] = useState<string>(() => initialRoomId || "");
@@ -75,6 +89,193 @@ export default function VideoCallRoom({
   const isWebcamLive = Boolean(localParticipant.stream) && !isVideoOff;
   const isMediaLoading = connectionStatus === "connecting" && !localParticipant.stream;
 
+  // ── Gesture & Independent Per-Hand Flower State (Phase 4 Milestone 1) ──
+  const [handSelections, setHandSelections] = useState<{
+    Left: { flower: FlowerType; isSummoned: boolean; isDetected: boolean };
+    Right: { flower: FlowerType; isSummoned: boolean; isDetected: boolean };
+  }>({
+    Left: {
+      flower: initialSelectedFlower || "lily",
+      isSummoned: false,
+      isDetected: false,
+    },
+    Right: {
+      flower: initialSelectedFlower || "lily",
+      isSummoned: false,
+      isDetected: false,
+    },
+  });
+
+  const [isOfferingDetected, setIsOfferingDetected] = useState<boolean>(false);
+  const [lastAction, setLastAction] = useState<{
+    type: "summon" | "cycle" | "offer";
+    message: string;
+    flower: FlowerType;
+    hand?: "Left" | "Right";
+    timestamp: number;
+  } | null>(null);
+
+  const handSelectionsRef = useRef(handSelections);
+  useEffect(() => {
+    handSelectionsRef.current = handSelections;
+  }, [handSelections]);
+
+  const twoHandDetectorRef = useRef<TwoHandGestureDetector>(new TwoHandGestureDetector());
+  const prevOfferingRef = useRef<boolean>(false);
+  const actionTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const handleTriggerAction = useCallback(
+    (
+      type: "summon" | "cycle" | "offer",
+      message: string,
+      flower: FlowerType,
+      hand?: "Left" | "Right"
+    ) => {
+      setLastAction({ type, message, flower, hand, timestamp: Date.now() });
+      if (actionTimeoutRef.current) clearTimeout(actionTimeoutRef.current);
+      actionTimeoutRef.current = setTimeout(() => {
+        setLastAction(null);
+      }, 3000);
+    },
+    []
+  );
+
+  const cycleHandFlower = useCallback(
+    (side: "Left" | "Right") => {
+      const prevFlower = handSelectionsRef.current[side].flower;
+      const nextIdx = (FLOWER_ORDER.indexOf(prevFlower) + 1) % FLOWER_ORDER.length;
+      const nextFlower = FLOWER_ORDER[nextIdx];
+
+      const updated = {
+        ...handSelectionsRef.current,
+        [side]: {
+          ...handSelectionsRef.current[side],
+          flower: nextFlower,
+        },
+      };
+      handSelectionsRef.current = updated;
+      setHandSelections(updated);
+      handleTriggerAction(
+        "cycle",
+        `${side} Hand: Switched to ${nextFlower.toUpperCase()}`,
+        nextFlower,
+        side
+      );
+    },
+    [handleTriggerAction]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (actionTimeoutRef.current) clearTimeout(actionTimeoutRef.current);
+    };
+  }, []);
+
+  const handleTrackingResults = useCallback(
+    (result: HandTrackingResult) => {
+      let isLeftDetected = false;
+      let isRightDetected = false;
+      let isLeftSummoned = false;
+      let isRightSummoned = false;
+
+      // Map hands deterministically by stabilized handedness
+      for (let i = 0; i < result.hands.length; i++) {
+        const hand = result.hands[i];
+        let side: "Left" | "Right" =
+          hand.stabilizedHandedness || hand.handedness || (i === 0 ? "Right" : "Left");
+
+        // Spatial disambiguation fallback if both hands report identical handedness
+        if (
+          result.hands.length === 2 &&
+          result.hands[0].stabilizedHandedness === result.hands[1].stabilizedHandedness
+        ) {
+          const otherHand = result.hands[1 - i];
+          side = hand.landmarks[0].x < otherHand.landmarks[0].x ? "Right" : "Left";
+        }
+
+        if (side === "Left") {
+          isLeftDetected = true;
+          if (hand.gesture?.name === "OPEN_PALM" && hand.gesture?.isConfirmed) {
+            isLeftSummoned = true;
+          }
+          if (hand.gesture?.name === "CLOSED_FIST" && hand.gesture?.justTriggered) {
+            cycleHandFlower("Left");
+          }
+        } else {
+          isRightDetected = true;
+          if (hand.gesture?.name === "OPEN_PALM" && hand.gesture?.isConfirmed) {
+            isRightSummoned = true;
+          }
+          if (hand.gesture?.name === "CLOSED_FIST" && hand.gesture?.justTriggered) {
+            cycleHandFlower("Right");
+          }
+        }
+      }
+
+      // Check summon transitions for toast notifications
+      const prevLeft = handSelectionsRef.current.Left;
+      const prevRight = handSelectionsRef.current.Right;
+
+      if (isLeftSummoned && !prevLeft.isSummoned) {
+        handleTriggerAction(
+          "summon",
+          `Left Hand: Summoned ${prevLeft.flower.toUpperCase()} ✨`,
+          prevLeft.flower,
+          "Left"
+        );
+      }
+      if (isRightSummoned && !prevRight.isSummoned) {
+        handleTriggerAction(
+          "summon",
+          `Right Hand: Summoned ${prevRight.flower.toUpperCase()} ✨`,
+          prevRight.flower,
+          "Right"
+        );
+      }
+
+      // Synchronize detection and summon states with React only when changed
+      if (
+        isLeftDetected !== prevLeft.isDetected ||
+        isRightDetected !== prevRight.isDetected ||
+        isLeftSummoned !== prevLeft.isSummoned ||
+        isRightSummoned !== prevRight.isSummoned
+      ) {
+        const nextState = {
+          Left: {
+            ...handSelectionsRef.current.Left,
+            isDetected: isLeftDetected,
+            isSummoned: isLeftSummoned,
+          },
+          Right: {
+            ...handSelectionsRef.current.Right,
+            isDetected: isRightDetected,
+            isSummoned: isRightSummoned,
+          },
+        };
+        handSelectionsRef.current = nextState;
+        setHandSelections(nextState);
+      }
+
+      // Two-Hand Offering Gesture Detection
+      const thStatus = twoHandDetectorRef.current.process(result);
+      if (thStatus.isProximityDetected !== prevOfferingRef.current) {
+        prevOfferingRef.current = thStatus.isProximityDetected;
+        setIsOfferingDetected(thStatus.isProximityDetected);
+      }
+
+      if (thStatus.justTriggered) {
+        const rightFlower = handSelectionsRef.current.Right.flower;
+        const leftFlower = handSelectionsRef.current.Left.flower;
+        const offerMsg =
+          leftFlower === rightFlower
+            ? `Offered ${rightFlower.toUpperCase()} to Bouquet 💐`
+            : `Offered ${rightFlower.toUpperCase()} & ${leftFlower.toUpperCase()} to Bouquet 💐`;
+        handleTriggerAction("offer", offerMsg, rightFlower);
+      }
+    },
+    [cycleHandFlower, handleTriggerAction]
+  );
+
   // MediaPipe Hand Tracking (Active ONLY within Video Call Room)
   const {
     status: trackingStatus,
@@ -87,6 +288,7 @@ export default function VideoCallRoom({
   } = useHandTracking({
     videoElement: localVideoEl,
     enabled: isWebcamLive,
+    onResults: handleTrackingResults,
   });
   const handleShareInvite = useCallback(async () => {
     if (!inviteLink) return;
@@ -257,6 +459,123 @@ export default function VideoCallRoom({
           </button>
         </div>
       )}
+
+      {/* ── Phase 4 Milestone 1: Gesture & Interaction Diagnostic HUD ── */}
+      <div className="z-30 mb-1 flex items-center justify-center shrink-0">
+        <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-3 rounded-full border border-[rgba(253,203,110,0.25)] bg-[rgba(10,6,18,0.7)] px-3 sm:px-4 py-1 text-[11px] sm:text-xs text-[var(--text-secondary)] shadow-lg backdrop-blur-md select-none transition-all">
+          {/* ── Left Hand Badge ── */}
+          <div className="flex items-center gap-1.5">
+            <span className="text-[10px] uppercase font-semibold text-[var(--text-muted)] tracking-wider">
+              Left:
+            </span>
+            {handSelections.Left.isDetected ? (
+              <button
+                type="button"
+                className="flex items-center gap-1 cursor-pointer bg-transparent border-0 p-0 text-inherit hover:opacity-80 transition-opacity"
+                title="Left Hand · Click or Closed Fist ✊ to cycle"
+                onClick={() => cycleHandFlower("Left")}
+              >
+                <span>{FLOWER_EMOJIS[handSelections.Left.flower]}</span>
+                <span className="font-medium uppercase tracking-wider text-[var(--accent-gold)]">
+                  {handSelections.Left.flower}
+                </span>
+                <span
+                  className={`inline-block h-1.5 w-1.5 rounded-full ml-0.5 ${
+                    handSelections.Left.isSummoned
+                      ? "bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.9)]"
+                      : "bg-neutral-600"
+                  }`}
+                  title={handSelections.Left.isSummoned ? "Summoned" : "Dormant"}
+                />
+                <span className="text-[9px] text-[var(--text-muted)] hidden md:inline">
+                  {handSelections.Left.isSummoned ? "✨" : "(✊)"}
+                </span>
+              </button>
+            ) : (
+              <span className="text-[10px] text-[var(--text-muted)] italic opacity-60">
+                (Not Detected)
+              </span>
+            )}
+          </div>
+
+          <span className="text-[rgba(255,255,255,0.2)]">|</span>
+
+          {/* ── Right Hand Badge ── */}
+          <div className="flex items-center gap-1.5">
+            <span className="text-[10px] uppercase font-semibold text-[var(--text-muted)] tracking-wider">
+              Right:
+            </span>
+            {handSelections.Right.isDetected ? (
+              <button
+                type="button"
+                className="flex items-center gap-1 cursor-pointer bg-transparent border-0 p-0 text-inherit hover:opacity-80 transition-opacity"
+                title="Right Hand · Click or Closed Fist ✊ to cycle"
+                onClick={() => cycleHandFlower("Right")}
+              >
+                <span>{FLOWER_EMOJIS[handSelections.Right.flower]}</span>
+                <span className="font-medium uppercase tracking-wider text-[var(--accent-gold)]">
+                  {handSelections.Right.flower}
+                </span>
+                <span
+                  className={`inline-block h-1.5 w-1.5 rounded-full ml-0.5 ${
+                    handSelections.Right.isSummoned
+                      ? "bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.9)]"
+                      : "bg-neutral-600"
+                  }`}
+                  title={handSelections.Right.isSummoned ? "Summoned" : "Dormant"}
+                />
+                <span className="text-[9px] text-[var(--text-muted)] hidden md:inline">
+                  {handSelections.Right.isSummoned ? "✨" : "(✊)"}
+                </span>
+              </button>
+            ) : (
+              <span className="text-[10px] text-[var(--text-muted)] italic opacity-60">
+                (Not Detected)
+              </span>
+            )}
+          </div>
+
+          <span className="text-[rgba(255,255,255,0.2)]">|</span>
+
+          {/* ── Two-Hand Offering Status ── */}
+          <div
+            className="flex items-center gap-1.5"
+            title={
+              isOfferingDetected
+                ? "Both hands together in offering pose"
+                : "Bring both hands together to offer to bouquet"
+            }
+          >
+            <span
+              className={`h-2 w-2 rounded-full transition-colors ${
+                isOfferingDetected
+                  ? "bg-[var(--accent-rose)] animate-pulse shadow-[0_0_8px_rgba(232,67,147,0.8)]"
+                  : "bg-neutral-600"
+              }`}
+            />
+            <span
+              className={
+                isOfferingDetected
+                  ? "text-[var(--accent-rose)] font-medium"
+                  : "text-[var(--text-muted)]"
+              }
+            >
+              {isOfferingDetected ? "👐 Offering" : "Hands Apart"}
+            </span>
+          </div>
+
+          {/* ── Triggered Action Toast Banner ── */}
+          {lastAction && (
+            <>
+              <span className="text-[rgba(255,255,255,0.2)]">|</span>
+              <div className="flex items-center gap-1.5 rounded-full bg-[rgba(253,203,110,0.15)] border border-[rgba(253,203,110,0.35)] px-2.5 py-0.5 text-[10px] sm:text-[11px] text-[var(--accent-gold)] font-medium animate-fade-in shadow-sm">
+                <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent-gold)] animate-ping" />
+                <span>{lastAction.message}</span>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
 
       {/* ── Main Video Call Arena ─────────────────────────────────────── */}
       <main className="relative flex-1 w-full max-w-6xl flex items-center justify-center min-h-0 min-w-0 py-1 sm:py-2 overflow-hidden box-border">

@@ -83,7 +83,10 @@ class HandGestureStateMachine {
       this.candidateGesture !== "NONE" &&
       this.candidateFrames >= this.confirmationFrames
     ) {
-      this.confirmedGesture = this.candidateGesture;
+      if (this.confirmedGesture !== this.candidateGesture) {
+        this.confirmedGesture = this.candidateGesture;
+        this.hasTriggeredForHold = false;
+      }
 
       const timeSinceSame =
         timestampMs - (this.lastTriggerTimeByGesture[this.candidateGesture] || 0);

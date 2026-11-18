@@ -191,6 +191,70 @@ console.log("=== Phase 4 Milestone 1: Gesture, Two-Hand Offering & Per-Hand Sele
   const resA = detector.process({ hands: [closeLeft, closeRight], timestampMs: 500 });
   const resB = detector.process({ hands: [closeRight, closeLeft], timestampMs: 500 });
   assert(Math.abs(resA.distance!.combinedDist - resB.distance!.combinedDist) < 1e-6, "Array order invariance guaranteed");
+
+  // ── Explicit Physical Test Cases ──
+  function createHandWithPoints(
+    wrist: LandmarkPoint,
+    middleMcp: LandmarkPoint,
+    options?: { trackId?: number; handedness?: "Left" | "Right" }
+  ): DetectedHand {
+    const landmarks: LandmarkPoint[] = new Array(21).fill(0).map(() => ({ ...wrist }));
+    landmarks[0] = wrist;
+    landmarks[9] = middleMcp;
+    landmarks[5] = { x: wrist.x - 0.03, y: middleMcp.y, z: middleMcp.z };
+    landmarks[13] = { x: wrist.x + 0.01, y: middleMcp.y, z: middleMcp.z };
+    landmarks[17] = { x: wrist.x + 0.03, y: middleMcp.y, z: middleMcp.z };
+    return {
+      trackId: options?.trackId ?? 1,
+      handedness: options?.handedness ?? "Right",
+      confidence: 0.95,
+      landmarks,
+    };
+  }
+
+  // Physical Case 1: Hands touching (palms touching at dist ~0.09, wrists at ~0.11)
+  {
+    const dTouch = new TwoHandGestureDetector({ minHoldFrames: 3 });
+    const hL = createHandWithPoints({ x: 0.445, y: 0.60, z: 0 }, { x: 0.455, y: 0.40, z: 0 }, { trackId: 1, handedness: "Left" });
+    const hR = createHandWithPoints({ x: 0.555, y: 0.60, z: 0 }, { x: 0.545, y: 0.40, z: 0 }, { trackId: 2, handedness: "Right" });
+    dTouch.process({ hands: [hL, hR], timestampMs: 1000 });
+    dTouch.process({ hands: [hL, hR], timestampMs: 1033 });
+    const res = dTouch.process({ hands: [hL, hR], timestampMs: 1066 });
+    assert(res.justTriggered && res.state === "TRIGGERED", "Physical Case 1: Hands touching triggers offering reliably");
+  }
+
+  // Physical Case 2: Hands almost touching (palms at dist ~0.13, wrists at ~0.15)
+  {
+    const dAlmost = new TwoHandGestureDetector({ minHoldFrames: 3 });
+    const hL = createHandWithPoints({ x: 0.425, y: 0.60, z: 0 }, { x: 0.435, y: 0.40, z: 0 }, { trackId: 1, handedness: "Left" });
+    const hR = createHandWithPoints({ x: 0.575, y: 0.60, z: 0 }, { x: 0.565, y: 0.40, z: 0 }, { trackId: 2, handedness: "Right" });
+    dAlmost.process({ hands: [hL, hR], timestampMs: 2000 });
+    dAlmost.process({ hands: [hL, hR], timestampMs: 2033 });
+    const res = dAlmost.process({ hands: [hL, hR], timestampMs: 2066 });
+    assert(res.justTriggered && res.state === "TRIGGERED", "Physical Case 2: Hands almost touching triggers offering reliably");
+  }
+
+  // Physical Case 3: Hands naturally cupped (palms close at dist ~0.11, wrists angled apart at ~0.18)
+  {
+    const dCupped = new TwoHandGestureDetector({ minHoldFrames: 3 });
+    const hL = createHandWithPoints({ x: 0.410, y: 0.60, z: 0 }, { x: 0.460, y: 0.40, z: 0 }, { trackId: 1, handedness: "Left" });
+    const hR = createHandWithPoints({ x: 0.590, y: 0.60, z: 0 }, { x: 0.540, y: 0.40, z: 0 }, { trackId: 2, handedness: "Right" });
+    dCupped.process({ hands: [hL, hR], timestampMs: 3000 });
+    dCupped.process({ hands: [hL, hR], timestampMs: 3033 });
+    const res = dCupped.process({ hands: [hL, hR], timestampMs: 3066 });
+    assert(res.justTriggered && res.state === "TRIGGERED", "Physical Case 3: Hands naturally cupped (V-angled wrists) triggers offering reliably");
+  }
+
+  // Physical Case 4: Hands visibly separated (palms at dist ~0.30, wrists at ~0.32)
+  {
+    const dSep = new TwoHandGestureDetector({ minHoldFrames: 3 });
+    const hL = createHandWithPoints({ x: 0.340, y: 0.60, z: 0 }, { x: 0.350, y: 0.40, z: 0 }, { trackId: 1, handedness: "Left" });
+    const hR = createHandWithPoints({ x: 0.660, y: 0.60, z: 0 }, { x: 0.650, y: 0.40, z: 0 }, { trackId: 2, handedness: "Right" });
+    for (let f = 1; f <= 5; f++) {
+      const res = dSep.process({ hands: [hL, hR], timestampMs: 4000 + f * 33 });
+      assert(!res.isProximityDetected && !res.justTriggered, `Physical Case 4 (frame ${f}): Separated hands correctly rejected`);
+    }
+  }
 }
 
 // ── Gesture Transition Tests (Req 5, 6, 7) ───────────────────────────

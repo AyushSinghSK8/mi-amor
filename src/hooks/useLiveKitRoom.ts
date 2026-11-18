@@ -16,6 +16,7 @@ export interface UseLiveKitRoomOptions {
   enabled: boolean;
   roomId: string;
   participantName?: string;
+  onDataReceived?: (payload: Uint8Array, participantIdentity: string, topic?: string) => void;
 }
 
 export interface UseLiveKitRoomReturn {
@@ -32,6 +33,10 @@ export interface UseLiveKitRoomReturn {
   toggleVideo: () => Promise<void>;
   disconnect: () => void;
   retry: () => void;
+  publishData: (
+    data: Uint8Array,
+    options?: { reliable?: boolean; topic?: string },
+  ) => Promise<void>;
 }
 
 /**
@@ -48,6 +53,7 @@ export function useLiveKitRoom({
   enabled,
   roomId,
   participantName = "You",
+  onDataReceived,
 }: UseLiveKitRoomOptions): UseLiveKitRoomReturn {
   const [isLiveKitConfigured, setIsLiveKitConfigured] = useState<boolean>(true);
   const [connectionStatus, setConnectionStatus] = useState<CallConnectionStatus>("idle");
@@ -55,6 +61,11 @@ export function useLiveKitRoom({
 
   const [isAudioMuted, setIsAudioMuted] = useState<boolean>(false);
   const [isVideoOff, setIsVideoOff] = useState<boolean>(false);
+
+  const onDataReceivedRef = useRef(onDataReceived);
+  useEffect(() => {
+    onDataReceivedRef.current = onDataReceived;
+  }, [onDataReceived]);
 
   const [localParticipant, setLocalParticipant] = useState<ParticipantInfo>({
     id: "local-user",
@@ -105,6 +116,20 @@ export function useLiveKitRoom({
     }
 
     if (tracks.length > 0) {
+      // Prevent recreating MediaStream if the underlying tracks are identical (avoids stream ID churn)
+      const currentTracks = localStreamRef.current?.getTracks() || [];
+      const isIdentical =
+        currentTracks.length === tracks.length &&
+        tracks.every((t) => currentTracks.includes(t));
+
+      if (isIdentical && localStreamRef.current) {
+        return;
+      }
+
+      console.log(
+        "[LiveKit] Constructed local MediaStream from room tracks:",
+        tracks.map((t) => `${t.kind}:${t.id} (${t.readyState}, enabled=${t.enabled})`),
+      );
       const stream = new MediaStream(tracks);
       localStreamRef.current = stream;
       setLocalParticipant((prev) => ({
@@ -243,6 +268,15 @@ export function useLiveKitRoom({
         });
       });
 
+      // DataChannel Messages Received (Flower Sync, Gestures, State Sync)
+      room.on(
+        RoomEvent.DataReceived,
+        (payload: Uint8Array, participant?: RemoteParticipant, _kind?: unknown, topic?: string) => {
+          const senderId = participant?.identity || "unknown";
+          onDataReceivedRef.current?.(payload, senderId, topic);
+        },
+      );
+
       // Remote Track Subscribed
       room.on(
         RoomEvent.TrackSubscribed,
@@ -279,20 +313,37 @@ export function useLiveKitRoom({
       room.on(RoomEvent.TrackMuted, (_pub, participant) => {
         if (!participant.isLocal) {
           updateRemoteStream(participant as RemoteParticipant);
+        } else {
+          updateLocalStreamFromRoom(room);
         }
       });
 
       room.on(RoomEvent.TrackUnmuted, (_pub, participant) => {
         if (!participant.isLocal) {
           updateRemoteStream(participant as RemoteParticipant);
+        } else {
+          updateLocalStreamFromRoom(room);
         }
       });
 
-      // 3. Connect to room
+      // Local Track Published / Unpublished
+      room.on(RoomEvent.LocalTrackPublished, () => {
+        updateLocalStreamFromRoom(room);
+      });
+
+      room.on(RoomEvent.LocalTrackUnpublished, () => {
+        updateLocalStreamFromRoom(room);
+      });
+
+      // 3. Connect to room sequentially
+      console.log("[LiveKit] Connecting to WebRTC room:", tokenData.url);
       await room.connect(tokenData.url, tokenData.token);
+      console.log("[LiveKit] Room connected. Connection state:", room.state);
 
       // 4. Publish local audio and video tracks
+      console.log("[LiveKit] Enabling camera and microphone...");
       await room.localParticipant.enableCameraAndMicrophone();
+      console.log("[LiveKit] Camera and microphone enabled. Track publications:", room.localParticipant.videoTrackPublications.size);
       updateLocalStreamFromRoom(room);
 
       // Check if remote participants already in room
@@ -395,6 +446,24 @@ export function useLiveKitRoom({
     }
   }, [isVideoOff, updateLocalStreamFromRoom]);
 
+  // Encapsulated DataChannel publisher (safe fallback if disconnected or local-only)
+  const publishData = useCallback(
+    async (data: Uint8Array, options?: { reliable?: boolean; topic?: string }) => {
+      if (!roomRef.current || roomRef.current.state !== ConnectionState.Connected) {
+        return;
+      }
+      try {
+        await roomRef.current.localParticipant.publishData(data as unknown as Uint8Array<ArrayBuffer>, {
+          reliable: options?.reliable ?? true,
+          topic: options?.topic ?? "mi-amor:flower-sync",
+        });
+      } catch (err) {
+        console.warn("LiveKit publishData failed:", err);
+      }
+    },
+    [],
+  );
+
   return {
     roomName: roomId,
     inviteLink,
@@ -409,5 +478,6 @@ export function useLiveKitRoom({
     toggleVideo,
     disconnect,
     retry: connectToRoom,
+    publishData,
   };
 }

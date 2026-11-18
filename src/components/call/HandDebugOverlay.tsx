@@ -237,6 +237,108 @@ export default function HandDebugOverlay({
           ctx.fill();
         });
 
+        // 2B. Palm Anchor & Flower Attachment Geometry Diagnostics (Phase 4 Milestone 2)
+        const anchorWrist = hand.landmarks[0];
+        const mcp5 = hand.landmarks[5];
+        const mcp9 = hand.landmarks[9];
+        const mcp13 = hand.landmarks[13];
+        const mcp17 = hand.landmarks[17];
+
+        if (anchorWrist && mcp5 && mcp9 && mcp13 && mcp17) {
+          const { x: wx, y: wy } = projectPoint(anchorWrist);
+
+          // 1. Four-knuckle midpoint
+          const knuckleMid = {
+            x: (mcp5.x + mcp9.x + mcp13.x + mcp17.x) * 0.25,
+            y: (mcp5.y + mcp9.y + mcp13.y + mcp17.y) * 0.25,
+            z: 0,
+          };
+          const { x: kx, y: ky } = projectPoint(knuckleMid);
+
+          // 2. Calculated Palm Center (Anatomical dish hollow: 50/50 wrist to knuckles)
+          const palmCenterPt = {
+            x: anchorWrist.x * 0.50 + knuckleMid.x * 0.50,
+            y: anchorWrist.y * 0.50 + knuckleMid.y * 0.50,
+            z: 0,
+          };
+          const { x: pcx, y: pcy } = projectPoint(palmCenterPt);
+
+          // 3. Final Projected Hover Screen Target
+          const palmNormal = hand.gesture?.diagnosticsInfo?.palmNormal || { x: 0, y: -1, z: 0 };
+          const handSpanPx = Math.hypot(kx - wx, ky - wy) * 1.5;
+          const hoverDistancePx = Math.max(16, Math.min(32, handSpanPx * 0.20));
+          const hoverOffsetX = -palmNormal.x * hoverDistancePx * 0.35;
+          const hoverOffsetY = -palmNormal.y * hoverDistancePx;
+          const projX = pcx + hoverOffsetX;
+          const projY = pcy - hoverOffsetY;
+
+          ctx.save();
+          // Draw Dashed line from Palm Center to Hover Target
+          ctx.setLineDash([3, 3]);
+          ctx.strokeStyle = "rgba(253, 203, 110, 0.85)";
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(pcx, pcy);
+          ctx.lineTo(projX, projY);
+          ctx.stroke();
+
+          // Draw Palm Center Bullseye (Cyan)
+          ctx.setLineDash([]);
+          ctx.strokeStyle = "#00cec9";
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(pcx, pcy, 7, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.fillStyle = "#00cec9";
+          ctx.beginPath();
+          ctx.arc(pcx, pcy, 2.5, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Crosshair lines
+          ctx.beginPath();
+          ctx.moveTo(pcx - 10, pcy);
+          ctx.lineTo(pcx + 10, pcy);
+          ctx.moveTo(pcx, pcy - 10);
+          ctx.lineTo(pcx, pcy + 10);
+          ctx.stroke();
+
+          // Draw 4-MCP Midpoint Diamond (Purple)
+          ctx.strokeStyle = "#a29bfe";
+          ctx.fillStyle = "#6c5ce7";
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(kx, ky - 5);
+          ctx.lineTo(kx + 5, ky);
+          ctx.lineTo(kx, ky + 5);
+          ctx.lineTo(kx - 5, ky);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+
+          // Draw Final Projected Hover Target (Gold Glowing Ring)
+          ctx.strokeStyle = "#ffeaa7";
+          ctx.lineWidth = 2.5;
+          ctx.beginPath();
+          ctx.arc(projX, projY, 9, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.fillStyle = "#fdcb6e";
+          ctx.beginPath();
+          ctx.arc(projX, projY, 3, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Labels
+          ctx.font = "bold 8.5px monospace";
+          ctx.fillStyle = "#00cec9";
+          ctx.fillText(`PalmCtr: (${pcx.toFixed(0)}, ${pcy.toFixed(0)})`, pcx + 12, pcy + 3);
+          ctx.fillStyle = "#fdcb6e";
+          ctx.fillText(`StemTarget: (${projX.toFixed(0)}, ${projY.toFixed(0)})`, projX + 12, projY - 4);
+          ctx.fillStyle = "#a29bfe";
+          ctx.fillText(`4-MCP: (${kx.toFixed(0)}, ${ky.toFixed(0)})`, kx + 8, ky + 3);
+          ctx.fillStyle = "#ff7675";
+          ctx.fillText(`Wrist: (${wx.toFixed(0)}, ${wy.toFixed(0)})`, wx + 8, wy + 3);
+          ctx.restore();
+        }
+
         // 3. Draw Handedness & Gesture Diagnostic Card near the wrist
         const wristPt = hand.landmarks[0];
         if (wristPt) {

@@ -5,8 +5,16 @@ import { useCallLayout } from "@/hooks/useCallLayout";
 import { useLiveKitRoom } from "@/hooks/useLiveKitRoom";
 import { useHandTracking } from "@/hooks/useHandTracking";
 import { FlowerType } from "@/components/garden/flowers/types";
-import { TwoHandGestureDetector } from "@/lib/handTracking/twoHandGestureDetector";
+import { TwoHandGestureDetector, TwoHandGestureStatus } from "@/lib/handTracking/twoHandGestureDetector";
 import { HandTrackingResult } from "@/lib/handTracking/types";
+import { PalmPoseValidator, PalmPoseTelemetry } from "@/lib/handTracking/palmPoseValidator";
+import {
+  HandFlowerState,
+  PalmAnchor,
+  FlowerSyncMessage,
+  encodeFlowerSyncMessage,
+  decodeFlowerSyncMessage,
+} from "@/lib/call/flowerSyncTypes";
 import VideoParticipantPanel from "./VideoParticipantPanel";
 import CallControls from "./CallControls";
 import ArchitectureModal from "./ArchitectureModal";
@@ -60,6 +68,178 @@ export default function VideoCallRoom({
     }
   }, [roomId]);
 
+  // ── Flower Synchronization Refs & States (Phase 4 Milestone 2) ──
+  const localSeqRef = useRef<number>(0);
+  const remoteLastSeqRef = useRef<{ Left: number; Right: number; state: number }>({
+    Left: 0,
+    Right: 0,
+    state: 0,
+  });
+  const lastMoveSendTimeRef = useRef<{ Left: number; Right: number }>({ Left: 0, Right: 0 });
+  const lastMovePosRef = useRef<{
+    Left?: { x: number; y: number };
+    Right?: { x: number; y: number };
+  }>({});
+
+  const localHandFlowerRef = useRef<{
+    Left: HandFlowerState;
+    Right: HandFlowerState;
+  }>({
+    Left: {
+      flower: initialSelectedFlower || "lily",
+      isSummoned: false,
+      isDetected: false,
+      anchor: null,
+    },
+    Right: {
+      flower: initialSelectedFlower || "lily",
+      isSummoned: false,
+      isDetected: false,
+      anchor: null,
+    },
+  });
+
+  const remoteHandFlowerRef = useRef<{
+    Left: HandFlowerState;
+    Right: HandFlowerState;
+  }>({
+    Left: {
+      flower: "lily",
+      isSummoned: false,
+      isDetected: false,
+      anchor: null,
+    },
+    Right: {
+      flower: "lily",
+      isSummoned: false,
+      isDetected: false,
+      anchor: null,
+    },
+  });
+
+  const [remoteHandSelections, setRemoteHandSelections] = useState<{
+    Left: HandFlowerState;
+    Right: HandFlowerState;
+  }>({
+    Left: {
+      flower: "lily",
+      isSummoned: false,
+      isDetected: false,
+      anchor: null,
+    },
+    Right: {
+      flower: "lily",
+      isSummoned: false,
+      isDetected: false,
+      anchor: null,
+    },
+  });
+
+  const publishDataRef = useRef<
+    (data: Uint8Array, options?: { reliable?: boolean; topic?: string }) => Promise<void>
+  >(async () => {});
+
+  const sendFlowerSync = useCallback(
+    (msg: FlowerSyncMessage, options?: { reliable?: boolean }) => {
+      void publishDataRef.current(encodeFlowerSyncMessage(msg), options);
+    },
+    [],
+  );
+
+  const handleRemoteDataReceived = useCallback(
+    (payload: Uint8Array) => {
+      const msg = decodeFlowerSyncMessage(payload);
+      if (!msg) return;
+
+      // Ignore self-echoed messages
+      if (msg.senderId === "local-user") return;
+
+      const hand = msg.hand;
+      const lastSeq = remoteLastSeqRef.current[hand || "state"] || 0;
+      if (msg.seq <= lastSeq) {
+        return;
+      }
+      remoteLastSeqRef.current[hand || "state"] = msg.seq;
+
+      if (msg.type === "STATE_REQ") {
+        // Partner joined/reconnected: send our current summoned flowers state
+        sendFlowerSync(
+          {
+            type: "STATE_SYNC",
+            senderId: "local-user",
+            timestamp: Date.now(),
+            seq: ++localSeqRef.current,
+            snapshot: {
+              Left: {
+                flower: localHandFlowerRef.current.Left.flower,
+                isSummoned: localHandFlowerRef.current.Left.isSummoned,
+                anchor: localHandFlowerRef.current.Left.anchor,
+              },
+              Right: {
+                flower: localHandFlowerRef.current.Right.flower,
+                isSummoned: localHandFlowerRef.current.Right.isSummoned,
+                anchor: localHandFlowerRef.current.Right.anchor,
+              },
+            },
+          },
+          { reliable: true },
+        );
+        return;
+      }
+
+      if (msg.type === "STATE_SYNC" && msg.snapshot) {
+        const snap = msg.snapshot;
+        remoteHandFlowerRef.current = {
+          Left: {
+            flower: snap.Left.flower,
+            isSummoned: snap.Left.isSummoned,
+            isDetected: snap.Left.isSummoned,
+            anchor: snap.Left.anchor || null,
+          },
+          Right: {
+            flower: snap.Right.flower,
+            isSummoned: snap.Right.isSummoned,
+            isDetected: snap.Right.isSummoned,
+            anchor: snap.Right.anchor || null,
+          },
+        };
+        setRemoteHandSelections({ ...remoteHandFlowerRef.current });
+        return;
+      }
+
+      if (!hand) return;
+
+      if (msg.type === "SUMMON") {
+        remoteHandFlowerRef.current[hand] = {
+          ...remoteHandFlowerRef.current[hand],
+          flower: msg.flower || remoteHandFlowerRef.current[hand].flower,
+          isSummoned: true,
+          isDetected: true,
+          anchor: msg.anchor || remoteHandFlowerRef.current[hand].anchor,
+        };
+        setRemoteHandSelections({ ...remoteHandFlowerRef.current });
+      } else if (msg.type === "CYCLE") {
+        remoteHandFlowerRef.current[hand] = {
+          ...remoteHandFlowerRef.current[hand],
+          flower: msg.flower || remoteHandFlowerRef.current[hand].flower,
+          anchor: msg.anchor || remoteHandFlowerRef.current[hand].anchor,
+        };
+        setRemoteHandSelections({ ...remoteHandFlowerRef.current });
+      } else if (msg.type === "DISMISS") {
+        remoteHandFlowerRef.current[hand] = {
+          ...remoteHandFlowerRef.current[hand],
+          isSummoned: false,
+          anchor: null,
+        };
+        setRemoteHandSelections({ ...remoteHandFlowerRef.current });
+      } else if (msg.type === "MOVE" && msg.anchor) {
+        remoteHandFlowerRef.current[hand].anchor = msg.anchor;
+        remoteHandFlowerRef.current[hand].isDetected = true;
+      }
+    },
+    [sendFlowerSync],
+  );
+
   const {
     roomName,
     inviteLink,
@@ -74,11 +254,39 @@ export default function VideoCallRoom({
     toggleVideo,
     disconnect,
     retry,
+    publishData,
   } = useLiveKitRoom({
     enabled: true,
     roomId,
     participantName: "You",
+    onDataReceived: handleRemoteDataReceived,
   });
+
+  useEffect(() => {
+    publishDataRef.current = publishData;
+  }, [publishData]);
+
+  // Recover or reset remote flowers on connection state change
+  useEffect(() => {
+    if (remoteParticipant.connectionStatus === "connected") {
+      sendFlowerSync(
+        {
+          type: "STATE_REQ",
+          senderId: localParticipant.id,
+          timestamp: Date.now(),
+          seq: ++localSeqRef.current,
+        },
+        { reliable: true },
+      );
+    } else {
+      remoteHandFlowerRef.current = {
+        Left: { flower: "lily", isSummoned: false, isDetected: false, anchor: null },
+        Right: { flower: "lily", isSummoned: false, isDetected: false, anchor: null },
+      };
+      setRemoteHandSelections({ ...remoteHandFlowerRef.current });
+      remoteLastSeqRef.current = { Left: 0, Right: 0, state: 0 };
+    }
+  }, [remoteParticipant.connectionStatus, localParticipant.id, sendFlowerSync]);
 
   const { layout, toggleLayout, isAutoDetected } = useCallLayout();
   const [isInfoModalOpen, setIsInfoModalOpen] = useState<boolean>(initialModalOpen);
@@ -89,20 +297,22 @@ export default function VideoCallRoom({
   const isWebcamLive = Boolean(localParticipant.stream) && !isVideoOff;
   const isMediaLoading = connectionStatus === "connecting" && !localParticipant.stream;
 
-  // ── Gesture & Independent Per-Hand Flower State (Phase 4 Milestone 1) ──
+  // ── Gesture & Independent Per-Hand Flower State (Phase 4 Milestone 1 & 2) ──
   const [handSelections, setHandSelections] = useState<{
-    Left: { flower: FlowerType; isSummoned: boolean; isDetected: boolean };
-    Right: { flower: FlowerType; isSummoned: boolean; isDetected: boolean };
+    Left: HandFlowerState;
+    Right: HandFlowerState;
   }>({
     Left: {
       flower: initialSelectedFlower || "lily",
       isSummoned: false,
       isDetected: false,
+      anchor: null,
     },
     Right: {
       flower: initialSelectedFlower || "lily",
       isSummoned: false,
       isDetected: false,
+      anchor: null,
     },
   });
 
@@ -121,8 +331,17 @@ export default function VideoCallRoom({
   }, [handSelections]);
 
   const twoHandDetectorRef = useRef<TwoHandGestureDetector>(new TwoHandGestureDetector());
+  const leftPalmValidatorRef = useRef<PalmPoseValidator>(new PalmPoseValidator(3, 5));
+  const rightPalmValidatorRef = useRef<PalmPoseValidator>(new PalmPoseValidator(3, 5));
+  const lastCycleTimeRef = useRef<{ Left: number; Right: number }>({ Left: 0, Right: 0 });
   const prevOfferingRef = useRef<boolean>(false);
   const actionTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [palmTelemetry, setPalmTelemetry] = useState<{
+    Left: PalmPoseTelemetry | null;
+    Right: PalmPoseTelemetry | null;
+  }>({ Left: null, Right: null });
+  const [twoHandTelemetry, setTwoHandTelemetry] = useState<TwoHandGestureStatus | null>(null);
+  const lastTelemetryUpdateRef = useRef<number>(0);
 
   const handleTriggerAction = useCallback(
     (
@@ -142,6 +361,7 @@ export default function VideoCallRoom({
 
   const cycleHandFlower = useCallback(
     (side: "Left" | "Right") => {
+      lastCycleTimeRef.current[side] = Date.now();
       const prevFlower = handSelectionsRef.current[side].flower;
       const nextIdx = (FLOWER_ORDER.indexOf(prevFlower) + 1) % FLOWER_ORDER.length;
       const nextFlower = FLOWER_ORDER[nextIdx];
@@ -154,15 +374,30 @@ export default function VideoCallRoom({
         },
       };
       handSelectionsRef.current = updated;
+      localHandFlowerRef.current[side].flower = nextFlower;
       setHandSelections(updated);
       handleTriggerAction(
         "cycle",
         `${side} Hand: Switched to ${nextFlower.toUpperCase()}`,
         nextFlower,
-        side
+        side,
+      );
+
+      sendFlowerSync(
+        {
+          type: "CYCLE",
+          senderId: localParticipant.id,
+          hand: side,
+          flower: nextFlower,
+          isSummoned: localHandFlowerRef.current[side].isSummoned,
+          anchor: localHandFlowerRef.current[side].anchor || undefined,
+          timestamp: Date.now(),
+          seq: ++localSeqRef.current,
+        },
+        { reliable: true },
       );
     },
-    [handleTriggerAction]
+    [handleTriggerAction, localParticipant.id, sendFlowerSync],
   );
 
   useEffect(() => {
@@ -177,6 +412,13 @@ export default function VideoCallRoom({
       let isRightDetected = false;
       let isLeftSummoned = false;
       let isRightSummoned = false;
+      let leftAnchor: PalmAnchor | null = null;
+      let rightAnchor: PalmAnchor | null = null;
+      let leftPoseData: PalmPoseTelemetry | null = null;
+      let rightPoseData: PalmPoseTelemetry | null = null;
+
+      const prevLeft = handSelectionsRef.current.Left;
+      const prevRight = handSelectionsRef.current.Right;
 
       // Map hands deterministically by stabilized handedness
       for (let i = 0; i < result.hands.length; i++) {
@@ -193,67 +435,44 @@ export default function VideoCallRoom({
           side = hand.landmarks[0].x < otherHand.landmarks[0].x ? "Right" : "Left";
         }
 
+        const validator =
+          side === "Left" ? leftPalmValidatorRef.current : rightPalmValidatorRef.current;
+        const pose = validator.evaluate(hand.landmarks, side, hand.worldLandmarks);
+
+        const anchor: PalmAnchor = {
+          x: pose.palmCenter.x,
+          y: pose.palmCenter.y,
+          z: pose.palmCenter.z,
+          span: pose.handSpan,
+          normal: pose.palmarNormal,
+          vFingerY: pose.diagnostics?.vFingerY,
+        };
+
         if (side === "Left") {
           isLeftDetected = true;
-          if (hand.gesture?.name === "OPEN_PALM" && hand.gesture?.isConfirmed) {
-            isLeftSummoned = true;
-          }
+          leftAnchor = anchor;
+          isLeftSummoned = pose.isValid;
+          leftPoseData = pose;
           if (hand.gesture?.name === "CLOSED_FIST" && hand.gesture?.justTriggered) {
             cycleHandFlower("Left");
           }
         } else {
           isRightDetected = true;
-          if (hand.gesture?.name === "OPEN_PALM" && hand.gesture?.isConfirmed) {
-            isRightSummoned = true;
-          }
+          rightAnchor = anchor;
+          isRightSummoned = pose.isValid;
+          rightPoseData = pose;
           if (hand.gesture?.name === "CLOSED_FIST" && hand.gesture?.justTriggered) {
             cycleHandFlower("Right");
           }
         }
       }
 
-      // Check summon transitions for toast notifications
-      const prevLeft = handSelectionsRef.current.Left;
-      const prevRight = handSelectionsRef.current.Right;
-
-      if (isLeftSummoned && !prevLeft.isSummoned) {
-        handleTriggerAction(
-          "summon",
-          `Left Hand: Summoned ${prevLeft.flower.toUpperCase()} ✨`,
-          prevLeft.flower,
-          "Left"
-        );
+      // Reset validator state if hand is lost from camera view
+      if (!isLeftDetected) {
+        leftPalmValidatorRef.current.reset();
       }
-      if (isRightSummoned && !prevRight.isSummoned) {
-        handleTriggerAction(
-          "summon",
-          `Right Hand: Summoned ${prevRight.flower.toUpperCase()} ✨`,
-          prevRight.flower,
-          "Right"
-        );
-      }
-
-      // Synchronize detection and summon states with React only when changed
-      if (
-        isLeftDetected !== prevLeft.isDetected ||
-        isRightDetected !== prevRight.isDetected ||
-        isLeftSummoned !== prevLeft.isSummoned ||
-        isRightSummoned !== prevRight.isSummoned
-      ) {
-        const nextState = {
-          Left: {
-            ...handSelectionsRef.current.Left,
-            isDetected: isLeftDetected,
-            isSummoned: isLeftSummoned,
-          },
-          Right: {
-            ...handSelectionsRef.current.Right,
-            isDetected: isRightDetected,
-            isSummoned: isRightSummoned,
-          },
-        };
-        handSelectionsRef.current = nextState;
-        setHandSelections(nextState);
+      if (!isRightDetected) {
+        rightPalmValidatorRef.current.reset();
       }
 
       // Two-Hand Offering Gesture Detection
@@ -272,8 +491,171 @@ export default function VideoCallRoom({
             : `Offered ${rightFlower.toUpperCase()} & ${leftFlower.toUpperCase()} to Bouquet 💐`;
         handleTriggerAction("offer", offerMsg, rightFlower);
       }
+
+      // Throttled real-time telemetry update for measurable development HUD (~10fps)
+      const nowTs = Date.now();
+      if (nowTs - lastTelemetryUpdateRef.current >= 100) {
+        lastTelemetryUpdateRef.current = nowTs;
+        setPalmTelemetry({
+          Left: isLeftDetected ? leftPoseData : null,
+          Right: isRightDetected ? rightPoseData : null,
+        });
+        setTwoHandTelemetry(result.hands && result.hands.length >= 2 ? thStatus : null);
+      }
+
+      // Update local hand flower ref for zero-latency 60fps overlay rendering
+      localHandFlowerRef.current.Left.isDetected = isLeftDetected;
+      localHandFlowerRef.current.Left.isSummoned = isLeftSummoned;
+      localHandFlowerRef.current.Left.anchor = isLeftDetected ? leftAnchor : null;
+      localHandFlowerRef.current.Right.isDetected = isRightDetected;
+      localHandFlowerRef.current.Right.isSummoned = isRightSummoned;
+      localHandFlowerRef.current.Right.anchor = isRightDetected ? rightAnchor : null;
+
+      // Check summon transitions for toast notifications & DataChannel broadcasts
+      if (isLeftSummoned && !prevLeft.isSummoned) {
+        const justCycled = Date.now() - lastCycleTimeRef.current.Left < 2000;
+        if (!justCycled) {
+          handleTriggerAction(
+            "summon",
+            `Left Hand: Summoned ${prevLeft.flower.toUpperCase()} ✨`,
+            prevLeft.flower,
+            "Left",
+          );
+        }
+        sendFlowerSync(
+          {
+            type: "SUMMON",
+            senderId: localParticipant.id,
+            hand: "Left",
+            flower: prevLeft.flower,
+            isSummoned: true,
+            anchor: leftAnchor || undefined,
+            timestamp: Date.now(),
+            seq: ++localSeqRef.current,
+          },
+          { reliable: true },
+        );
+      } else if (!isLeftSummoned && prevLeft.isSummoned) {
+        sendFlowerSync(
+          {
+            type: "DISMISS",
+            senderId: localParticipant.id,
+            hand: "Left",
+            timestamp: Date.now(),
+            seq: ++localSeqRef.current,
+          },
+          { reliable: true },
+        );
+      }
+
+      if (isRightSummoned && !prevRight.isSummoned) {
+        const justCycled = Date.now() - lastCycleTimeRef.current.Right < 2000;
+        if (!justCycled) {
+          handleTriggerAction(
+            "summon",
+            `Right Hand: Summoned ${prevRight.flower.toUpperCase()} ✨`,
+            prevRight.flower,
+            "Right",
+          );
+        }
+        sendFlowerSync(
+          {
+            type: "SUMMON",
+            senderId: localParticipant.id,
+            hand: "Right",
+            flower: prevRight.flower,
+            isSummoned: true,
+            anchor: rightAnchor || undefined,
+            timestamp: Date.now(),
+            seq: ++localSeqRef.current,
+          },
+          { reliable: true },
+        );
+      } else if (!isRightSummoned && prevRight.isSummoned) {
+        sendFlowerSync(
+          {
+            type: "DISMISS",
+            senderId: localParticipant.id,
+            hand: "Right",
+            timestamp: Date.now(),
+            seq: ++localSeqRef.current,
+          },
+          { reliable: true },
+        );
+      }
+
+      // Throttled movement broadcasts (~20fps) when flowers are summoned
+      const now = Date.now();
+      if (isLeftSummoned && leftAnchor) {
+        const lastTime = lastMoveSendTimeRef.current.Left;
+        const lastPos = lastMovePosRef.current.Left;
+        const dx = lastPos ? leftAnchor.x - lastPos.x : 1;
+        const dy = lastPos ? leftAnchor.y - lastPos.y : 1;
+        if (now - lastTime >= 50 && dx * dx + dy * dy >= 0.000004) {
+          lastMoveSendTimeRef.current.Left = now;
+          lastMovePosRef.current.Left = { x: leftAnchor.x, y: leftAnchor.y };
+          sendFlowerSync(
+            {
+              type: "MOVE",
+              senderId: localParticipant.id,
+              hand: "Left",
+              anchor: leftAnchor,
+              timestamp: now,
+              seq: ++localSeqRef.current,
+            },
+            { reliable: false },
+          );
+        }
+      }
+
+      if (isRightSummoned && rightAnchor) {
+        const lastTime = lastMoveSendTimeRef.current.Right;
+        const lastPos = lastMovePosRef.current.Right;
+        const dx = lastPos ? rightAnchor.x - lastPos.x : 1;
+        const dy = lastPos ? rightAnchor.y - lastPos.y : 1;
+        if (now - lastTime >= 50 && dx * dx + dy * dy >= 0.000004) {
+          lastMoveSendTimeRef.current.Right = now;
+          lastMovePosRef.current.Right = { x: rightAnchor.x, y: rightAnchor.y };
+          sendFlowerSync(
+            {
+              type: "MOVE",
+              senderId: localParticipant.id,
+              hand: "Right",
+              anchor: rightAnchor,
+              timestamp: now,
+              seq: ++localSeqRef.current,
+            },
+            { reliable: false },
+          );
+        }
+      }
+
+      // Synchronize detection and summon states with React only when changed
+      if (
+        isLeftDetected !== prevLeft.isDetected ||
+        isRightDetected !== prevRight.isDetected ||
+        isLeftSummoned !== prevLeft.isSummoned ||
+        isRightSummoned !== prevRight.isSummoned
+      ) {
+        const nextState = {
+          Left: {
+            ...handSelectionsRef.current.Left,
+            isDetected: isLeftDetected,
+            isSummoned: isLeftSummoned,
+            anchor: isLeftDetected ? leftAnchor : null,
+          },
+          Right: {
+            ...handSelectionsRef.current.Right,
+            isDetected: isRightDetected,
+            isSummoned: isRightSummoned,
+            anchor: isRightDetected ? rightAnchor : null,
+          },
+        };
+        handSelectionsRef.current = nextState;
+        setHandSelections(nextState);
+      }
     },
-    [cycleHandFlower, handleTriggerAction]
+    [cycleHandFlower, handleTriggerAction, localParticipant.id, sendFlowerSync],
   );
 
   // MediaPipe Hand Tracking (Active ONLY within Video Call Room)
@@ -577,6 +959,119 @@ export default function VideoCallRoom({
         </div>
       </div>
 
+      {/* ── Real-Time Palm Pose Validation Telemetry HUD (Measurable Diagnostics) ── */}
+      {(palmTelemetry.Left || palmTelemetry.Right || twoHandTelemetry) && (
+        <div className="z-30 mb-1 flex items-center justify-center shrink-0 w-full max-w-4xl px-2">
+          <div className="flex w-full flex-col sm:flex-row items-center justify-around gap-2 sm:gap-4 rounded-xl border border-[rgba(253,203,110,0.25)] bg-[rgba(10,6,18,0.85)] px-3 py-1.5 text-[10px] font-mono text-[var(--text-secondary)] shadow-lg backdrop-blur-md select-none transition-all">
+            {(["Left", "Right"] as const).map((side) => {
+              const telem = palmTelemetry[side];
+              if (!telem) {
+                return (
+                  <div key={side} className="flex items-center gap-1.5 opacity-40">
+                    <span className="font-semibold uppercase tracking-wider text-[var(--text-muted)]">{side}:</span>
+                    <span>No hand</span>
+                  </div>
+                );
+              }
+              const d = telem.diagnostics;
+              const isAccepted = telem.isValid;
+              return (
+                <div key={side} className="flex flex-col gap-0.5 min-w-0 max-w-xs">
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-bold uppercase tracking-wider text-[var(--accent-gold)]">{side}:</span>
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[9px] font-bold tracking-wider ${
+                        isAccepted
+                          ? "bg-emerald-500/25 text-emerald-300 border border-emerald-500/50 shadow-[0_0_8px_rgba(52,211,153,0.4)]"
+                          : "bg-rose-500/20 text-rose-300 border border-rose-500/40"
+                      }`}
+                    >
+                      {isAccepted ? "ACCEPTED ✨" : "REJECTED"}
+                    </span>
+                    <span className="text-[9px] text-[var(--text-muted)]">
+                      ({telem.holdFrames}/{d?.confirmFrames || 3}f)
+                    </span>
+                  </div>
+                  <div className="text-[9px] text-[var(--text-muted)] truncate">
+                    normal: (<span className={d && d.ny <= d.upwardGate ? "text-emerald-400 font-semibold" : "text-rose-400 font-semibold"}>ny:{d ? d.ny.toFixed(2) : "0"}</span>, nz:{d ? d.nz.toFixed(2) : "0"}) | gate &le; {d ? d.upwardGate.toFixed(2) : "-0.78"}
+                  </div>
+                  <div className="text-[9px] text-[var(--text-muted)] truncate">
+                    curl: <span className={d && d.maxCurl <= 0.45 ? "text-emerald-400" : "text-rose-400"}>{d ? d.maxCurl.toFixed(2) : "0"}</span> | fy: {d ? d.vFingerY.toFixed(2) : "0"} | ang: {d ? d.avgAngle.toFixed(0) : "0"}&deg;
+                  </div>
+                  {d && typeof d.palmX === "number" && typeof d.palmY === "number" && typeof d.wristX === "number" && typeof d.wristY === "number" && (
+                    <div className="text-[8.5px] text-[var(--text-muted)] truncate">
+                      dish: ({(d.palmX * 100).toFixed(0)}%, {(d.palmY * 100).toFixed(0)}%) | wrist: ({(d.wristX * 100).toFixed(0)}%, {(d.wristY * 100).toFixed(0)}%)
+                    </div>
+                  )}
+                  {telem.rejectionReason && !isAccepted && (
+                    <div className="text-[8.5px] text-rose-400/90 truncate italic">
+                      &rarr; {telem.rejectionReason}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+
+            {/* ── Two-Hand Offering Gesture Diagnostics ── */}
+            {twoHandTelemetry && (
+              <div className="flex flex-col gap-0.5 border-t sm:border-t-0 sm:border-l border-[rgba(253,203,110,0.2)] pt-1.5 sm:pt-0 sm:pl-3 min-w-0 max-w-xs">
+                <div className="flex items-center gap-1.5">
+                  <span className="font-bold uppercase tracking-wider text-[var(--accent-gold)]">Offering:</span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[9px] font-bold tracking-wider ${
+                      twoHandTelemetry.state === "TRIGGERED"
+                        ? "bg-amber-400 text-stone-950 shadow-[0_0_8px_rgba(251,191,36,0.8)]"
+                        : twoHandTelemetry.state === "HOLDING"
+                          ? "bg-emerald-500/25 text-emerald-300 border border-emerald-500/50"
+                          : twoHandTelemetry.state === "APPROACHING"
+                            ? "bg-cyan-500/20 text-cyan-300 border border-cyan-500/40"
+                            : twoHandTelemetry.state === "COOLDOWN"
+                              ? "bg-purple-500/20 text-purple-300 border border-purple-500/40"
+                              : "bg-rose-500/20 text-rose-300 border border-rose-500/40"
+                    }`}
+                  >
+                    {twoHandTelemetry.state}
+                  </span>
+                  <span className="text-[9px] text-[var(--text-muted)]">
+                    ({twoHandTelemetry.holdFrames}/{twoHandTelemetry.minHoldFrames}f)
+                  </span>
+                </div>
+                <div className="text-[9px] text-[var(--text-muted)] truncate">
+                  wrist: {twoHandTelemetry.distance ? twoHandTelemetry.distance.wristDist.toFixed(3) : "0"} | palm:{" "}
+                  {twoHandTelemetry.distance ? twoHandTelemetry.distance.palmDist.toFixed(3) : "0"}
+                </div>
+                <div className="text-[9px] text-[var(--text-muted)] truncate">
+                  comb:{" "}
+                  <span
+                    className={
+                      twoHandTelemetry.isProximityDetected
+                        ? "text-emerald-400 font-semibold"
+                        : "text-amber-300 font-semibold"
+                    }
+                  >
+                    {twoHandTelemetry.distance ? twoHandTelemetry.distance.combinedDist.toFixed(3) : "0"}
+                  </span>{" "}
+                  &le; gate {twoHandTelemetry.effectiveEntryThreshold.toFixed(3)}
+                </div>
+                <div className="text-[8.5px] truncate text-stone-400">
+                  {twoHandTelemetry.isCooldownActive ? (
+                    <span className="text-purple-300">
+                      cooldown: {(twoHandTelemetry.cooldownRemainingMs / 1000).toFixed(1)}s
+                    </span>
+                  ) : twoHandTelemetry.rejectionReason ? (
+                    <span className={twoHandTelemetry.isProximityDetected ? "text-emerald-300" : "text-rose-300/90"}>
+                      &rarr; {twoHandTelemetry.rejectionReason}
+                    </span>
+                  ) : (
+                    <span>ready</span>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* ── Main Video Call Arena ─────────────────────────────────────── */}
       <main className="relative flex-1 w-full max-w-6xl flex items-center justify-center min-h-0 min-w-0 py-1 sm:py-2 overflow-hidden box-border">
         {layout === "desktop" ? (
@@ -589,6 +1084,8 @@ export default function VideoCallRoom({
               onVideoRef={setLocalVideoEl}
               latestTrackingResultRef={latestResultRef}
               isDebugActive={isDebugActive}
+              handFlowerState={handSelections}
+              handFlowerStateRef={localHandFlowerRef}
             />
             {/* Remote participant */}
             <VideoParticipantPanel
@@ -596,6 +1093,8 @@ export default function VideoCallRoom({
               className="h-full w-full max-w-full min-h-[140px] max-h-[72vh] md:aspect-auto"
               onCopyInvite={handleShareInvite}
               isInviteCopied={isInviteCopied}
+              handFlowerState={remoteHandSelections}
+              handFlowerStateRef={remoteHandFlowerRef}
             />
           </div>
         ) : (
@@ -607,6 +1106,8 @@ export default function VideoCallRoom({
               className="h-full w-full max-w-full"
               onCopyInvite={handleShareInvite}
               isInviteCopied={isInviteCopied}
+              handFlowerState={remoteHandSelections}
+              handFlowerStateRef={remoteHandFlowerRef}
             />
 
             {/* Floating Picture-in-Picture: Local User */}
@@ -618,6 +1119,8 @@ export default function VideoCallRoom({
                 onVideoRef={setLocalVideoEl}
                 latestTrackingResultRef={latestResultRef}
                 isDebugActive={isDebugActive}
+                handFlowerState={handSelections}
+                handFlowerStateRef={localHandFlowerRef}
               />
             </div>
           </div>

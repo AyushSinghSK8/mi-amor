@@ -29,13 +29,13 @@ export type TwoHandGestureState =
   | "COOLDOWN";
 
 export interface TwoHandDetectorConfig {
-  /** Combined distance threshold to enter proximity (normalized coords, default 0.20) */
+  /** Combined distance threshold to enter proximity (normalized coords, default 0.12) */
   entryThreshold?: number;
-  /** Combined distance threshold to release proximity (normalized coords, default 0.28) */
+  /** Combined distance threshold to release proximity (normalized coords, default 0.18) */
   releaseThreshold?: number;
-  /** Maximum allowable palm-to-palm distance on entry (default 0.24) */
+  /** Maximum allowable palm-to-palm distance on entry (default 0.14) */
   maxPalmDist?: number;
-  /** Maximum allowable wrist-to-wrist distance on entry (default 0.24) */
+  /** Maximum allowable wrist-to-wrist distance on entry (default 0.15) */
   maxWristDist?: number;
   /** Number of consecutive proximity frames required before triggering (default 3) */
   minHoldFrames?: number;
@@ -55,8 +55,12 @@ export interface TwoHandGestureStatus {
   isConfirmed: boolean;
   justTriggered: boolean;
   holdFrames: number;
+  minHoldFrames: number;
   cooldownRemainingMs: number;
+  isCooldownActive: boolean;
   distance: TwoHandDistanceMetrics | null;
+  effectiveEntryThreshold: number;
+  rejectionReason?: string;
   handIds: [string | number, string | number] | null;
   anchorPoint: LandmarkPoint | null;
 }
@@ -105,12 +109,12 @@ export class TwoHandGestureDetector {
 
   constructor(config?: TwoHandDetectorConfig) {
     this.config = {
-      entryThreshold: config?.entryThreshold ?? 0.20,
-      releaseThreshold: config?.releaseThreshold ?? 0.28,
-      maxPalmDist: config?.maxPalmDist ?? 0.24,
-      maxWristDist: config?.maxWristDist ?? 0.24,
+      entryThreshold: config?.entryThreshold ?? 0.175,
+      releaseThreshold: config?.releaseThreshold ?? 0.250,
+      maxPalmDist: config?.maxPalmDist ?? 0.190,
+      maxWristDist: config?.maxWristDist ?? 0.240,
       minHoldFrames: config?.minHoldFrames ?? 3,
-      cooldownMs: config?.cooldownMs ?? 1500,
+      cooldownMs: config?.cooldownMs ?? 2000,
     };
   }
 
@@ -148,8 +152,12 @@ export class TwoHandGestureDetector {
         isConfirmed: false,
         justTriggered: false,
         holdFrames: 0,
+        minHoldFrames: this.config.minHoldFrames,
         cooldownRemainingMs,
+        isCooldownActive: inCooldown,
         distance: null,
+        effectiveEntryThreshold: this.config.entryThreshold,
+        rejectionReason: !result.hands || result.hands.length === 0 ? "no hands detected" : "only 1 hand detected",
         handIds: null,
         anchorPoint: null,
       };
@@ -173,8 +181,12 @@ export class TwoHandGestureDetector {
         isConfirmed: false,
         justTriggered: false,
         holdFrames: 0,
+        minHoldFrames: this.config.minHoldFrames,
         cooldownRemainingMs,
+        isCooldownActive: inCooldown,
         distance: null,
+        effectiveEntryThreshold: this.config.entryThreshold,
+        rejectionReason: "incomplete hand landmarks",
         handIds: null,
         anchorPoint: null,
       };
@@ -190,10 +202,23 @@ export class TwoHandGestureDetector {
     const palmA = computePalmCenter(handA.landmarks);
     const palmB = computePalmCenter(handB.landmarks);
 
+    // Scale adaptation based on user camera distance / hand size
+    const spanA = dist3D(wristA, handA.landmarks[9]);
+    const spanB = dist3D(wristB, handB.landmarks[9]);
+    const avgSpan = Math.max(0.08, (spanA + spanB) / 2);
+    // Relative scale factor around standard hand span (~0.20)
+    const scaleFactor = Math.max(0.75, Math.min(1.40, avgSpan / 0.20));
+
+    const effectiveEntry = this.config.entryThreshold * scaleFactor;
+    const effectiveRelease = this.config.releaseThreshold * scaleFactor;
+    const effectiveMaxPalm = this.config.maxPalmDist * scaleFactor;
+    const effectiveMaxWrist = this.config.maxWristDist * scaleFactor;
+
     // Multi-point geometric distance evaluation
+    // Palms are primary offering contact point (60% weight); wrists naturally angle in cupped poses (40% weight)
     const wristDist = dist3D(wristA, wristB);
     const palmDist = dist3D(palmA, palmB);
-    const combinedDist = 0.5 * wristDist + 0.5 * palmDist;
+    const combinedDist = 0.60 * palmDist + 0.40 * wristDist;
 
     const distanceMetrics: TwoHandDistanceMetrics = {
       wristDist,
@@ -213,15 +238,15 @@ export class TwoHandGestureDetector {
     if (this.wasInProximity) {
       // Must separate beyond releaseThreshold to exit proximity
       isCurrentlyInProximity =
-        combinedDist < this.config.releaseThreshold &&
-        palmDist < (this.config.releaseThreshold + 0.04) &&
-        wristDist < (this.config.releaseThreshold + 0.04);
+        combinedDist < effectiveRelease &&
+        palmDist < (effectiveRelease + 0.04) &&
+        wristDist < (effectiveRelease + 0.08);
     } else {
       // Must fall within entryThreshold to enter proximity
       isCurrentlyInProximity =
-        combinedDist <= this.config.entryThreshold &&
-        palmDist <= this.config.maxPalmDist &&
-        wristDist <= this.config.maxWristDist;
+        combinedDist <= effectiveEntry &&
+        palmDist <= effectiveMaxPalm &&
+        wristDist <= effectiveMaxWrist;
     }
 
     let justTriggered = false;
@@ -249,16 +274,27 @@ export class TwoHandGestureDetector {
         state = inCooldown ? "COOLDOWN" : "APPROACHING";
       }
 
+      let rejectionReason = "confirmed offering";
+      if (inCooldown) {
+        rejectionReason = `cooldown active (${(cooldownRemainingMs / 1000).toFixed(1)}s)`;
+      } else if (!isConfirmed) {
+        rejectionReason = `approaching (${this.holdFrames}/${this.config.minHoldFrames}f)`;
+      }
+
       return {
         state,
         isProximityDetected: true,
         isConfirmed,
         justTriggered,
         holdFrames: this.holdFrames,
+        minHoldFrames: this.config.minHoldFrames,
         cooldownRemainingMs: inCooldown
           ? Math.max(0, this.config.cooldownMs - (timestampMs - this.lastTriggerTimestamp))
           : 0,
+        isCooldownActive: inCooldown,
         distance: distanceMetrics,
+        effectiveEntryThreshold: effectiveEntry,
+        rejectionReason,
         handIds: this.activeHandIds,
         anchorPoint,
       };
@@ -269,14 +305,29 @@ export class TwoHandGestureDetector {
       this.hasTriggeredForCurrentProximity = false;
       state = inCooldown ? "COOLDOWN" : "IDLE";
 
+      let rejectionReason = "separated";
+      if (inCooldown) {
+        rejectionReason = `cooldown active (${(cooldownRemainingMs / 1000).toFixed(1)}s)`;
+      } else if (palmDist > effectiveMaxPalm) {
+        rejectionReason = `palms separated (${palmDist.toFixed(2)} > ${effectiveMaxPalm.toFixed(2)})`;
+      } else if (wristDist > effectiveMaxWrist) {
+        rejectionReason = `wrists separated (${wristDist.toFixed(2)} > ${effectiveMaxWrist.toFixed(2)})`;
+      } else if (combinedDist > effectiveEntry) {
+        rejectionReason = `combined dist (${combinedDist.toFixed(2)} > ${effectiveEntry.toFixed(2)})`;
+      }
+
       return {
         state,
         isProximityDetected: false,
         isConfirmed: false,
         justTriggered: false,
         holdFrames: 0,
+        minHoldFrames: this.config.minHoldFrames,
         cooldownRemainingMs,
+        isCooldownActive: inCooldown,
         distance: distanceMetrics,
+        effectiveEntryThreshold: effectiveEntry,
+        rejectionReason,
         handIds: this.activeHandIds,
         anchorPoint,
       };

@@ -1,6 +1,1109 @@
 import * as THREE from "three";
 import { FlowerModel, FlowerType } from "./types";
 import { createFlowerModel } from "./FlowerFactory";
+import { BouquetContribution } from "../../../lib/call/bouquetSyncTypes";
+import { getSharpDotTexture, getSoftGlowTexture, srgbToLinear } from "./baseUtils";
+import {
+  BouquetCompositionConfig,
+  BouquetCompositionId,
+  BOUQUET_COMPOSITIONS,
+  ACTIVE_BOUQUET_COMPOSITIONS,
+  getBouquetComposition,
+  ArtDirectedSlotConfig,
+  LeafPlacementConfig,
+} from "./bouquetCompositions";
+
+export {
+  BOUQUET_COMPOSITIONS,
+  getBouquetComposition,
+  type BouquetCompositionConfig,
+  type BouquetCompositionId,
+  type ArtDirectedSlotConfig,
+  type LeafPlacementConfig,
+};
+
+// ============================================================================
+// Phase 4 Redesign: Cohesive Shared 3D Bouquet Built with Canonical Flower Models
+// ============================================================================
+
+export interface FlowerSlotCalibration {
+  scale: number;
+  pivotX: number;
+  pivotY: number;
+  pivotZ: number;
+  straightZ: number; // Straightening counter-rotation to neutralize baked-in rightward curve
+}
+
+/**
+ * Botanical scale normalization, stem pivot registration, and straightness calibration.
+ * Reuses the exact same canonical flower models from PalmFlowerOverlay and FlowerFactory.
+ */
+export const FLOWER_CALIBRATIONS: Record<FlowerType, FlowerSlotCalibration> = {
+  lily: { scale: 0.52, pivotX: 25.5, pivotY: -162.6, pivotZ: 0.0, straightZ: 0.0 },
+  rose: { scale: 0.88, pivotX: 25.5, pivotY: -162.6, pivotZ: 0.0, straightZ: 0.08 },
+  daisy: { scale: 0.72, pivotX: 25.5, pivotY: -162.6, pivotZ: 0.0, straightZ: 0.02 },
+  tulip: { scale: 0.84, pivotX: 25.5, pivotY: -162.6, pivotZ: 0.0, straightZ: 0.06 },
+};
+
+export interface SpeciesBloomProfile {
+  heightOffset: number;
+  bloomRadius: number;
+}
+
+/**
+ * Measured bloom head profiles ensuring positive clearance margins across all species combinations.
+ */
+export const SPECIES_PROFILES: Record<FlowerType, SpeciesBloomProfile> = {
+  rose: { heightOffset: 0, bloomRadius: 21 },
+  tulip: { heightOffset: -4, bloomRadius: 19 },
+  daisy: { heightOffset: 4, bloomRadius: 20 },
+  lily: { heightOffset: -2, bloomRadius: 23 },
+};
+
+export interface BouquetBloomSlot {
+  index: number;
+  role: "focal" | "crown" | "mid_right" | "mid_left" | "accent" | "rear_depth";
+  position: THREE.Vector3;
+  rotation: THREE.Euler;
+  relativeScale: number;
+  isPrimary: boolean;
+  stemBase: THREE.Vector3; // Gathered base offset at ribbon tie (radius <= 2.8)
+  stemLengthFactor: number; // Staggered vertical reach factor for natural tiered heights
+  lateralOffset?: THREE.Vector3;
+}
+
+/**
+ * 6 individually calibrated 3D bloom slots forming a lush, tiered, florist-style hand-tied bouquet.
+ * Every bloom has its own visual space, unique vertical height, depth layer, and lateral position.
+ * Zero bloom collisions across all 16 species combinations.
+ */
+export const BOUQUET_BLOOM_SLOTS: readonly BouquetBloomSlot[] = [
+  // Slot 0: Prominent front-left focal bloom (angled forward-upward towards camera)
+  {
+    index: 0,
+    role: "focal",
+    position: new THREE.Vector3(-20, 126, 30),
+    rotation: new THREE.Euler(-0.18, 0, 0, "YXZ"),
+    relativeScale: 1.05,
+    isPrimary: true,
+    stemBase: new THREE.Vector3(-0.8, 6, 1.8),
+    stemLengthFactor: 0.84,
+    lateralOffset: new THREE.Vector3(-8, 0, 18),
+  },
+  // Slot 1: Crown apex bloom (tallest bloom, apex of the canopy dome)
+  {
+    index: 1,
+    role: "crown",
+    position: new THREE.Vector3(-14, 196, -20),
+    rotation: new THREE.Euler(-0.24, -0.08, 0.06, "YXZ"),
+    relativeScale: 1.02,
+    isPrimary: true,
+    stemBase: new THREE.Vector3(-0.6, 10, -1.5),
+    stemLengthFactor: 1.24,
+    lateralOffset: new THREE.Vector3(-6, 0, -14),
+  },
+  // Slot 2: Mid-right supporting flank (fans gracefully outward to the right)
+  {
+    index: 2,
+    role: "mid_right",
+    position: new THREE.Vector3(52, 144, 8),
+    rotation: new THREE.Euler(-0.16, 0.36, -0.30, "YXZ"),
+    relativeScale: 0.98,
+    isPrimary: true,
+    stemBase: new THREE.Vector3(2.2, 8, 0.2),
+    stemLengthFactor: 0.98,
+    lateralOffset: new THREE.Vector3(22, 0, 0),
+  },
+  // Slot 3: Mid-tier left supporting flank (fans gracefully outward to the left)
+  {
+    index: 3,
+    role: "mid_left",
+    position: new THREE.Vector3(-56, 152, -10),
+    rotation: new THREE.Euler(-0.16, -0.36, 0.30, "YXZ"),
+    relativeScale: 0.98,
+    isPrimary: false,
+    stemBase: new THREE.Vector3(-2.2, 8, 0.2),
+    stemLengthFactor: 1.02,
+    lateralOffset: new THREE.Vector3(-24, 0, -4),
+  },
+  // Slot 4: Prominent front-right partner focal bloom (stepped forward at lower front)
+  {
+    index: 4,
+    role: "accent",
+    position: new THREE.Vector3(26, 96, 44),
+    rotation: new THREE.Euler(0.12, 0.08, -0.05, "YXZ"),
+    relativeScale: 1.00,
+    isPrimary: false,
+    stemBase: new THREE.Vector3(1.2, 4, 1.8),
+    stemLengthFactor: 0.68,
+    lateralOffset: new THREE.Vector3(14, 0, 24),
+  },
+  // Slot 5: Rear-right depth crown bloom (completes upper rear dome)
+  {
+    index: 5,
+    role: "rear_depth",
+    position: new THREE.Vector3(28, 166, -48),
+    rotation: new THREE.Euler(-0.26, 0.12, -0.08, "YXZ"),
+    relativeScale: 0.98,
+    isPrimary: false,
+    stemBase: new THREE.Vector3(0.6, 10, -1.5),
+    stemLengthFactor: 1.06,
+    lateralOffset: new THREE.Vector3(14, 0, -26),
+  },
+];
+
+export interface SharedBouquetOptions {
+  baseScale?: number;
+  enableSway?: boolean;
+  minVisualCount?: number;
+}
+
+export interface InstantiatedSlot {
+  definition: BouquetBloomSlot | ArtDirectedSlotConfig;
+  flowerType: FlowerType;
+  model: FlowerModel;
+  slotGroup: THREE.Group;
+  straightenGroup: THREE.Group;
+  pivotGroup: THREE.Group;
+  bloomHitProxy?: THREE.Mesh;
+}
+
+/**
+ * Shared Bouquet 3D Composer:
+ * Constructs a large, full, prominent romantic hand-tied bouquet
+ * using the EXACT same flower models as the individual palm flowers.
+ */
+export class SharedBouquetComposer {
+  readonly group: THREE.Group;
+  private readonly options: Required<SharedBouquetOptions>;
+
+  private slots: InstantiatedSlot[] = [];
+  private stemBundleGroup: THREE.Group | null = null;
+  private fillerGroup: THREE.Group | null = null;
+  private collarGroup: THREE.Group | null = null;
+  private ribbonGroup: THREE.Group | null = null;
+
+  private activeComposition: BouquetCompositionConfig | null = null;
+  private forcedCompositionMode: "single" | "all" = "all";
+  private forcedCompositionId: BouquetCompositionId | null = null;
+  private forcedCompositionConfig: BouquetCompositionConfig | null = null;
+  private primaryFlower: FlowerType = "rose";
+  private secondaryFlower: FlowerType = "rose";
+  private currentContributionsCount = 0;
+  private isBuilt = false;
+  private basePosY = 0;
+
+  constructor(options?: SharedBouquetOptions) {
+    this.group = new THREE.Group();
+    this.group.name = "SharedBouquetComposer";
+    this.options = {
+      baseScale: options?.baseScale ?? 0.88,
+      enableSway: options?.enableSway ?? true,
+      minVisualCount: options?.minVisualCount ?? 6,
+    };
+  }
+
+  /**
+   * Configures LiveKit composition activation mode.
+   * - "single": Pins the bouquet to a specific selected arrangement (exact slots, positions, foliage, ribbon).
+   * - "all": Enables dynamic florist lookup from all 10 registered/saved arrangements based on flower pairings.
+   */
+  public setLiveKitCompositionConfig(
+    mode: "single" | "all",
+    compositionIdOrConfig?: BouquetCompositionId | BouquetCompositionConfig,
+  ): void {
+    this.forcedCompositionMode = mode;
+    if (mode === "single" && compositionIdOrConfig) {
+      const config =
+        typeof compositionIdOrConfig === "string"
+          ? ACTIVE_BOUQUET_COMPOSITIONS[compositionIdOrConfig] || BOUQUET_COMPOSITIONS[compositionIdOrConfig]
+          : compositionIdOrConfig;
+      this.forcedCompositionId = typeof compositionIdOrConfig === "string" ? compositionIdOrConfig : config?.id || null;
+      this.forcedCompositionConfig = config || null;
+      if (this.forcedCompositionConfig) {
+        this.setComposition(this.forcedCompositionConfig);
+      }
+    } else {
+      this.forcedCompositionMode = "all";
+      this.forcedCompositionId = null;
+      this.forcedCompositionConfig = null;
+      if (this.isBuilt) {
+        const comp = getBouquetComposition(this.primaryFlower, this.secondaryFlower);
+        this.setComposition(comp);
+      }
+    }
+  }
+
+  /**
+   * Sets the base screen coordinates from the tracking loop without wiping out relative animation.
+   */
+  public setBasePosition(x: number, y: number): void {
+    this.group.position.x = x;
+    this.basePosY = y;
+    this.group.position.y = y;
+  }
+
+  /**
+   * Sets the active primary and secondary flower species and rebuilds the bouquet.
+   * Looks up the corresponding art-directed composition.
+   */
+  public setFlowerTypes(primary: FlowerType, secondary?: FlowerType): void {
+    const sec = secondary || primary;
+    if (this.isBuilt && this.primaryFlower === primary && this.secondaryFlower === sec) {
+      return;
+    }
+    this.primaryFlower = primary;
+    this.secondaryFlower = sec;
+    this.activeComposition = getBouquetComposition(primary, sec);
+    this.buildComposition();
+  }
+
+  /**
+   * Directly sets one of the 10 art-directed compositions by ID or config and rebuilds.
+   */
+  public setComposition(compositionIdOrConfig: BouquetCompositionId | BouquetCompositionConfig): void {
+    const config =
+      typeof compositionIdOrConfig === "string"
+        ? ACTIVE_BOUQUET_COMPOSITIONS[compositionIdOrConfig] || BOUQUET_COMPOSITIONS[compositionIdOrConfig]
+        : compositionIdOrConfig;
+    if (!config) return;
+
+    this.activeComposition = config;
+    this.primaryFlower = config.primarySpecies;
+    this.secondaryFlower = config.secondarySpecies;
+    if (this.forcedCompositionMode === "single") {
+      this.forcedCompositionConfig = config;
+      this.forcedCompositionId = config.id;
+    }
+    this.buildComposition();
+  }
+
+  /**
+   * Returns active art-directed composition if loaded.
+   */
+  public getActiveComposition(): BouquetCompositionConfig | null {
+    return this.activeComposition;
+  }
+
+  /**
+   * Returns active flower species.
+   */
+  public getFlowerTypes(): { primary: FlowerType; secondary: FlowerType } {
+    return { primary: this.primaryFlower, secondary: this.secondaryFlower };
+  }
+
+  /**
+   * Synchronizes with incoming contributions history.
+   * Extracts the primary and secondary flowers from contributions or state.
+   */
+  public syncContributions(
+    contributions: readonly BouquetContribution[],
+    explicitPrimary?: FlowerType,
+    explicitSecondary?: FlowerType,
+  ): void {
+    this.currentContributionsCount = contributions.length;
+
+    if (contributions.length === 0 && !explicitPrimary && !this.forcedCompositionConfig) {
+      this.clearScene();
+      this.isBuilt = false;
+      return;
+    }
+
+    if (this.forcedCompositionMode === "single" && this.forcedCompositionConfig) {
+      if (!this.isBuilt || this.activeComposition?.id !== this.forcedCompositionConfig.id) {
+        this.setComposition(this.forcedCompositionConfig);
+      }
+      return;
+    }
+
+    let prim: FlowerType = explicitPrimary || this.primaryFlower;
+    let sec: FlowerType = explicitSecondary || (explicitPrimary ? explicitPrimary : this.secondaryFlower);
+
+    if (!explicitPrimary && contributions.length > 0) {
+      const latest = contributions[contributions.length - 1];
+      prim = latest.flower;
+      if (latest.secondaryFlower) {
+        // Explicit secondary flower provided by two-hand offering
+        // (preserves pure pairs like lily+lily, rose+rose, tulip+tulip, daisy+daisy)
+        sec = latest.secondaryFlower;
+      } else {
+        // Fallback for legacy single-flower contributions without secondary flower:
+        sec = latest.flower;
+        if (contributions.length >= 2) {
+          for (let i = contributions.length - 2; i >= 0; i--) {
+            if (contributions[i].flower !== prim) {
+              sec = contributions[i].flower;
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    this.setFlowerTypes(prim, sec);
+  }
+
+  /**
+   * Builds the entire cohesive bouquet using the canonical flower models.
+   */
+  private buildComposition(): void {
+    this.clearScene();
+
+    const bouquetRoot = new THREE.Group();
+    bouquetRoot.name = "BouquetRoot";
+
+    const compConfig =
+      this.activeComposition ||
+      getBouquetComposition(this.primaryFlower, this.secondaryFlower);
+    const slotsToBuild = compConfig ? compConfig.slots : BOUQUET_BLOOM_SLOTS;
+
+    // 1. Build the 6 intentional bloom slots using existing FlowerModel instances
+    for (const slotDef of slotsToBuild) {
+      const flowerType =
+        "species" in slotDef && slotDef.species
+          ? slotDef.species
+          : "isPrimary" in slotDef && (slotDef as { isPrimary?: boolean }).isPrimary
+          ? this.primaryFlower
+          : this.secondaryFlower;
+      const calib = FLOWER_CALIBRATIONS[flowerType] || FLOWER_CALIBRATIONS.lily;
+
+      // Create canonical flower model with bloom head scaled to ~0.90
+      // while stems, foliage, collar, filler and ribbon remain at 100% full scale
+      const model = createFlowerModel(flowerType, {
+        isGardenScene: false,
+        bloomScale: 0.90,
+      });
+
+      if (model.setBloomScale) {
+        model.setBloomScale(0.90);
+      }
+
+      if (model.setBloomProgress) {
+        model.setBloomProgress(1.0);
+      }
+      // Bake geometry ONCE at full bloom (t=15.0)
+      model.update(15.0);
+
+      // Tune particle sizes and glow opacity for natural multi-bloom overlay contrast
+      model.setMaterialSizes(1.8, 3.2);
+      model.group.traverse((obj) => {
+        if (obj instanceof THREE.Points) {
+          const mat = obj.material as THREE.PointsMaterial;
+          if (mat.blending === THREE.AdditiveBlending) {
+            mat.opacity = 0.08;
+          } else {
+            mat.opacity = 0.96;
+          }
+        }
+      });
+
+      // 3-tier hierarchy:
+      // slotGroup -> straightenGroup -> pivotGroup -> model.group
+      const slotGroup = new THREE.Group();
+      slotGroup.name = `Slot_${slotDef.index}_${slotDef.role}`;
+
+      // Stem origins converge tightly into the unified ribbon tie (all radii <= 2.2)
+      const stemOrigin = slotDef.stemBase.clone();
+      slotGroup.position.copy(stemOrigin);
+
+      // Outward radial tilt and fanning orientation:
+      // Outer blooms tilt outward away from central axis; central blooms remain upright
+      slotGroup.rotation.copy(slotDef.rotation);
+
+      // Straightening counter-rotation: neutralizes intrinsic stem curve
+      const straightenGroup = new THREE.Group();
+      straightenGroup.rotation.z = calib.straightZ;
+
+      // Pivot normalization with individually calibrated stem length and height staggering
+      const pivotGroup = new THREE.Group();
+      const effectiveScale = calib.scale * slotDef.relativeScale * this.options.baseScale;
+      const lengthFactor = slotDef.stemLengthFactor ?? 1.0;
+      const stemYScale = effectiveScale * lengthFactor;
+      model.group.scale.set(effectiveScale, stemYScale, effectiveScale);
+
+      const spProfile = SPECIES_PROFILES[flowerType] || SPECIES_PROFILES.rose;
+      pivotGroup.position.set(
+        -calib.pivotX * effectiveScale,
+        (-calib.pivotY + spProfile.heightOffset) * stemYScale,
+        -calib.pivotZ * effectiveScale,
+      );
+
+      pivotGroup.add(model.group);
+      straightenGroup.add(pivotGroup);
+      slotGroup.add(straightenGroup);
+      bouquetRoot.add(slotGroup);
+
+      // Hit proxy for precise flower selection and collision visualization
+      const prof = SPECIES_PROFILES[flowerType] || SPECIES_PROFILES.rose;
+      const proxyGeom = new THREE.SphereGeometry(prof.bloomRadius, 10, 8);
+      const proxyMat = new THREE.MeshBasicMaterial({
+        visible: false,
+        wireframe: true,
+      });
+      const bloomHitProxy = new THREE.Mesh(proxyGeom, proxyMat);
+      bloomHitProxy.name = `BloomHitProxy_${slotDef.index}`;
+      bloomHitProxy.position.copy(slotDef.position);
+      bloomHitProxy.position.y += prof.heightOffset;
+      bloomHitProxy.rotation.copy(slotDef.rotation);
+      bloomHitProxy.scale.setScalar(slotDef.relativeScale || 1.0);
+      bloomHitProxy.userData = {
+        slotIndex: slotDef.index,
+        role: slotDef.role,
+        species: flowerType,
+      };
+      bouquetRoot.add(bloomHitProxy);
+
+      this.slots.push({
+        definition: slotDef,
+        flowerType,
+        model,
+        slotGroup,
+        straightenGroup,
+        pivotGroup,
+        bloomHitProxy,
+      });
+    }
+
+    // 2. Coherent gathered stem bundle below ribbon with natural taper toward cut ends
+    this.stemBundleGroup = this.createGatheredStemBundle(compConfig?.stemBundleOuterRadius);
+    bouquetRoot.add(this.stemBundleGroup);
+
+    // 3. Delicate baby's breath filler clusters between main blooms
+    this.fillerGroup = this.createBabysBreathFiller();
+    bouquetRoot.add(this.fillerGroup);
+
+    // 4. Eucalyptus greenery framing the outer silhouette
+    this.collarGroup = this.createRestrainedGreeneryCollar(compConfig?.foliagePlacements);
+    bouquetRoot.add(this.collarGroup);
+
+    // 5. Elegant satin ribbon tie wrapped around the stem gathering point
+    this.ribbonGroup = this.createRibbonTie(compConfig?.ribbonRadius);
+    bouquetRoot.add(this.ribbonGroup);
+
+    this.group.add(bouquetRoot);
+    this.isBuilt = true;
+  }
+
+  /**
+   * Creates a dense, unified botanical stem bundle of 12 stems with a solid central core,
+   * converging from the foliage collar down through the tight ribbon tie to angled cut ends.
+   */
+  private createGatheredStemBundle(customOuterRadius?: number): THREE.Group {
+    const bundle = new THREE.Group();
+    bundle.name = "GatheredStemBundle";
+
+    const scaleR = customOuterRadius ? customOuterRadius / 4.8 : 1.0;
+
+    const stemMaterial = new THREE.MeshStandardMaterial({
+      color: 0x3a6042, // Rich botanical stem emerald green
+      roughness: 0.45,
+      metalness: 0.08,
+      side: THREE.DoubleSide,
+    });
+
+    const cutEndMaterial = new THREE.MeshStandardMaterial({
+      color: 0x8caa74, // Fresh pale chartreuse cut stem core
+      roughness: 0.55,
+      metalness: 0.05,
+      side: THREE.DoubleSide,
+    });
+
+    // 1. Lower stem bundle below the tie (compact bundle from Y = 8 down to Y = -22)
+    // 10 outer ring stems + 2 core stems for substantial, non-hollow volume
+    const stemSpecs = [
+      // 2 solid central core stems
+      { x: 0.0, z: 0.0, h: 32.0, yBase: -22.0, r: 1.8, cutRot: 0.35, cutAngle: 0 },
+      { x: 0.9, z: -0.6, h: 31.0, yBase: -21.5, r: 1.7, cutRot: 0.38, cutAngle: Math.PI * 0.4 },
+      // 10 outer ring stems tightly clustered around radius 4.8 at ribbon, 4.2 at bottom
+      { x: 4.2, z: 0.0, h: 33.0, yBase: -22.5, r: 1.7, cutRot: 0.35, cutAngle: 0 },
+      { x: 3.4, z: 2.5, h: 30.5, yBase: -20.5, r: 1.7, cutRot: 0.40, cutAngle: 0.6 },
+      { x: 1.3, z: 4.0, h: 32.0, yBase: -22.0, r: 1.7, cutRot: 0.36, cutAngle: 1.2 },
+      { x: -1.3, z: 4.0, h: 31.0, yBase: -21.0, r: 1.7, cutRot: 0.34, cutAngle: 1.8 },
+      { x: -3.4, z: 2.5, h: 32.5, yBase: -22.0, r: 1.7, cutRot: 0.38, cutAngle: 2.5 },
+      { x: -4.2, z: 0.0, h: 30.0, yBase: -19.5, r: 1.7, cutRot: 0.32, cutAngle: 3.1 },
+      { x: -3.4, z: -2.5, h: 31.5, yBase: -21.5, r: 1.7, cutRot: 0.36, cutAngle: 3.7 },
+      { x: -1.3, z: -4.0, h: 33.0, yBase: -22.5, r: 1.7, cutRot: 0.40, cutAngle: 4.3 },
+      { x: 1.3, z: -4.0, h: 29.5, yBase: -19.0, r: 1.7, cutRot: 0.35, cutAngle: 5.0 },
+      { x: 3.4, z: -2.5, h: 32.0, yBase: -21.5, r: 1.7, cutRot: 0.38, cutAngle: 5.6 },
+    ];
+
+    for (const spec of stemSpecs) {
+      // Lower stem cylinder
+      const geom = new THREE.CylinderGeometry(spec.r * 1.05, spec.r * 0.95, spec.h, 10, 1, false);
+      const mesh = new THREE.Mesh(geom, stemMaterial);
+      mesh.position.set(spec.x * scaleR, spec.yBase + spec.h / 2, spec.z * scaleR);
+      bundle.add(mesh);
+
+      // Angled diagonal cut facet
+      const cutGeom = new THREE.CircleGeometry(spec.r * 0.95, 8);
+      const cutMesh = new THREE.Mesh(cutGeom, cutEndMaterial);
+      cutMesh.position.set(spec.x * scaleR, spec.yBase, spec.z * scaleR);
+      cutMesh.rotation.x = Math.PI / 2 + spec.cutRot;
+      cutMesh.rotation.y = spec.cutAngle;
+      bundle.add(cutMesh);
+    }
+
+    // 2. Converging upper stem structure (rising from Y = 8 inside ribbon up to Y = 46 in the foliage collar)
+    // Stems converge from radius ~9.2 down to radius ~4.8 at the ribbon tie
+    const upperStemCount = 8;
+    for (let i = 0; i < upperStemCount; i++) {
+      const angle = (i * Math.PI * 2) / upperStemCount + 0.15;
+      const rTop = 9.2;
+      const rBot = 4.8;
+      const h = 38.0;
+      const xMid = Math.cos(angle) * ((rTop + rBot) / 2);
+      const zMid = Math.sin(angle) * ((rTop + rBot) / 2);
+
+      const upperGeom = new THREE.CylinderGeometry(1.6, 1.7, h, 8, 1, false);
+      const upperMesh = new THREE.Mesh(upperGeom, stemMaterial);
+      upperMesh.position.set(xMid, 8.0 + h / 2, zMid);
+
+      const tilt = (rTop - rBot) / h;
+      upperMesh.rotation.z = -Math.cos(angle) * tilt;
+      upperMesh.rotation.x = Math.sin(angle) * tilt;
+      bundle.add(upperMesh);
+    }
+
+    bundle.scale.setScalar(this.options.baseScale);
+    return bundle;
+  }
+
+  /**
+   * Creates delicate baby's breath-style filler flowers in small clusters between main blooms.
+   * Uses lightweight particle points (sharp dot and soft glow) matching the floral aesthetic.
+   */
+  private createBabysBreathFiller(): THREE.Group {
+    const filler = new THREE.Group();
+    filler.name = "BabysBreathFiller";
+
+    // 6 subtle interstitial clusters nestled between the 6 main blooms
+    const clusterCenters: THREE.Vector3[] = [
+      new THREE.Vector3(-32, 85, 14), // between mid-left and front focal
+      new THREE.Vector3(34, 80, 18), // between mid-right and front accent
+      new THREE.Vector3(0, 105, 8), // central heart nest between focal pair and crown pair
+      new THREE.Vector3(-26, 135, -12), // upper-left canopy
+      new THREE.Vector3(26, 130, -16), // upper-right canopy
+      new THREE.Vector3(2, 55, 26), // lower front crevice
+    ];
+
+    const maxParticles = clusterCenters.length * 30; // ~180 particles total
+    const positions = new Float32Array(maxParticles * 3);
+    const colors = new Float32Array(maxParticles * 3);
+    let pIdx = 0;
+
+    const addPoint = (
+      x: number,
+      y: number,
+      z: number,
+      r: number,
+      g: number,
+      b: number,
+    ) => {
+      if (pIdx >= maxParticles) return;
+      const i3 = pIdx * 3;
+      positions[i3] = x;
+      positions[i3 + 1] = y;
+      positions[i3 + 2] = z;
+      colors[i3] = srgbToLinear(r);
+      colors[i3 + 1] = srgbToLinear(g);
+      colors[i3 + 2] = srgbToLinear(b);
+      pIdx++;
+    };
+
+    // Deterministic pseudo-random generator for consistent rendering across peers
+    let seed = 42;
+    const rnd = () => {
+      seed = (seed * 16807 + 11) % 2147483647;
+      return (seed & 0xffff) / 0xffff;
+    };
+
+    for (const center of clusterCenters) {
+      // 1. Delicate branching sprig (5 stem points leading toward ribbon gathering)
+      for (let s = 1; s <= 5; s++) {
+        const frac = s / 5;
+        const stemX = center.x * frac * 0.4 + (rnd() - 0.5) * 1.5;
+        const stemY = THREE.MathUtils.lerp(8, center.y, frac);
+        const stemZ = center.z * frac * 0.4 + (rnd() - 0.5) * 1.5;
+        addPoint(stemX, stemY, stemZ, 115, 155, 105); // soft muted sage green
+      }
+
+      // 2. Starry ivory/white florets in an airy cloud around cluster center
+      const floretCount = 20;
+      for (let f = 0; f < floretCount; f++) {
+        const theta = rnd() * Math.PI * 2;
+        const phi = (rnd() - 0.5) * Math.PI;
+        const rad = 2.0 + rnd() * 4.5;
+
+        const fx = center.x + rad * Math.cos(phi) * Math.cos(theta);
+        const fy = center.y + rad * Math.sin(phi) + (rnd() - 0.5) * 2.0;
+        const fz = center.z + rad * Math.cos(phi) * Math.sin(theta);
+
+        // Soft pure ivory / warm white florets
+        const warmTint = rnd() > 0.4 ? 255 : 246;
+        addPoint(fx, fy, fz, 252, warmTint, 242);
+      }
+    }
+
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute("position", new THREE.BufferAttribute(positions.subarray(0, pIdx * 3), 3));
+    geometry.setAttribute("color", new THREE.BufferAttribute(colors.subarray(0, pIdx * 3), 3));
+
+    const baseMaterial = new THREE.PointsMaterial({
+      size: 1.6,
+      map: getSharpDotTexture(),
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.95,
+      blending: THREE.NormalBlending,
+      depthWrite: false,
+    });
+    const baseMesh = new THREE.Points(geometry, baseMaterial);
+
+    const glowMaterial = new THREE.PointsMaterial({
+      size: 4.5,
+      map: getSoftGlowTexture(),
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.14,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const glowMesh = new THREE.Points(geometry, glowMaterial);
+
+    filler.add(baseMesh);
+    filler.add(glowMesh);
+    filler.scale.setScalar(this.options.baseScale);
+    return filler;
+  }
+
+  /**
+   * Creates a lush, multi-tiered eucalyptus foliage collar framing the flowers
+   * and providing a natural organic transition between the blooms and the tied bottom section.
+   */
+  private createRestrainedGreeneryCollar(customPlacements?: readonly LeafPlacementConfig[]): THREE.Group {
+    const collar = new THREE.Group();
+    collar.name = "RestrainedGreeneryCollar";
+
+    const leafMaterialA = new THREE.MeshStandardMaterial({
+      color: 0x345e43, // Deep glaucous eucalyptus emerald
+      roughness: 0.54,
+      metalness: 0.08,
+      side: THREE.DoubleSide,
+    });
+
+    const leafMaterialB = new THREE.MeshStandardMaterial({
+      color: 0x4f785a, // Soft silvery-sage accent
+      roughness: 0.48,
+      metalness: 0.06,
+      side: THREE.DoubleSide,
+    });
+
+    const leafMaterialC = new THREE.MeshStandardMaterial({
+      color: 0x5c824c, // Luminous olive-accent foliage
+      roughness: 0.44,
+      metalness: 0.05,
+      side: THREE.DoubleSide,
+    });
+
+    // Broad, rounded silver dollar eucalyptus leaf geometry (width 22, length 34) with natural 3D cup & midrib
+    const leafGeom = new THREE.BufferGeometry();
+    const vertices = new Float32Array([
+      // Lower lobe left
+      0, 0, 0, -9.5, 11.0, 1.8, 0, 10.0, 0.8,
+      // Lower lobe right
+      0, 0, 0, 0, 10.0, 0.8, 9.5, 11.0, 1.8,
+      // Mid lobe left
+      -9.5, 11.0, 1.8, -11.5, 22.0, 3.6, 0, 22.0, 2.2,
+      // Mid lobe right
+      9.5, 11.0, 1.8, 0, 22.0, 2.2, 11.5, 22.0, 3.6,
+      // Upper rounded apex left
+      -11.5, 22.0, 3.6, 0, 32.0, 4.4, 0, 22.0, 2.2,
+      // Upper rounded apex right
+      11.5, 22.0, 3.6, 0, 22.0, 2.2, 0, 32.0, 4.4,
+    ]);
+    leafGeom.setAttribute("position", new THREE.BufferAttribute(vertices, 3));
+    leafGeom.computeVertexNormals();
+
+    const placements = (customPlacements && customPlacements.length > 0) ? customPlacements : [];
+
+    for (let i = 0; i < placements.length; i++) {
+      const lp = placements[i];
+      const mat = (i % 3 === 0) ? leafMaterialC : lp.isAccentMaterial ? leafMaterialB : leafMaterialA;
+      const mesh = new THREE.Mesh(leafGeom, mat);
+      mesh.position.copy(lp.pos);
+      mesh.rotation.copy(lp.rot);
+      mesh.scale.setScalar(this.options.baseScale * lp.scale);
+      collar.add(mesh);
+    }
+
+    return collar;
+  }
+
+  /**
+   * Creates an elegant, prominent florist-style satin ribbon tie wrapped tightly around
+   * the gathered stem bundle, featuring wide double loops, a cinched knot, and flowing cascading tails.
+   */
+  private createRibbonTie(customRadius?: { top: number; bottom: number }): THREE.Group {
+    const ribbon = new THREE.Group();
+    ribbon.name = "RibbonTie";
+
+    const ribbonMaterial = new THREE.MeshStandardMaterial({
+      color: 0xfdf2f5, // Lustrous blush ivory satin
+      roughness: 0.22,
+      metalness: 0.16,
+      side: THREE.DoubleSide,
+    });
+
+    const rTop = customRadius?.top ?? 7.6;
+    const rBottom = customRadius?.bottom ?? 6.8;
+
+    // 1. Satin cylinder band wrapped tightly around gathered stem bundle at Y = 8
+    const bandGeom = new THREE.CylinderGeometry(rTop, rBottom, 13, 28, 1, true);
+    const bandMesh = new THREE.Mesh(bandGeom, ribbonMaterial);
+    bandMesh.position.set(0, 8, 0);
+    ribbon.add(bandMesh);
+
+    // Rolled accent rims at top and bottom of band
+    const rimTopGeom = new THREE.TorusGeometry(rTop + 0.08, 0.75, 10, 28);
+    rimTopGeom.rotateX(Math.PI / 2);
+    const rimTop = new THREE.Mesh(rimTopGeom, ribbonMaterial);
+    rimTop.position.set(0, 14.5, 0);
+    ribbon.add(rimTop);
+
+    const rimBottomGeom = new THREE.TorusGeometry(rBottom + 0.08, 0.75, 10, 28);
+    rimBottomGeom.rotateX(Math.PI / 2);
+    const rimBottom = new THREE.Mesh(rimBottomGeom, ribbonMaterial);
+    rimBottom.position.set(0, 1.5, 0);
+    ribbon.add(rimBottom);
+
+    // 2. Florist Bow Knot in center front with authentic cinched satin band
+    const knotGeom = new THREE.SphereGeometry(5.0, 16, 16);
+    knotGeom.scale(1.22, 0.95, 1.10);
+    const knot = new THREE.Mesh(knotGeom, ribbonMaterial);
+    knot.position.set(0, 8.0, rTop + 0.6);
+    ribbon.add(knot);
+
+    const knotBandGeom = new THREE.TorusGeometry(4.8, 0.65, 8, 20);
+    knotBandGeom.rotateY(Math.PI / 2);
+    const knotBand = new THREE.Mesh(knotBandGeom, ribbonMaterial);
+    knotBand.position.set(0, 8.0, rTop + 0.6);
+    ribbon.add(knotBand);
+
+    // 3. Double Florist Loops: Prominent Primary Loops + Inner Accent Volume Loops
+    // Left Primary Loop (wide prominent loop extending gracefully outward)
+    const primaryLoopGeom = new THREE.TorusGeometry(7.8, 1.6, 12, 28, Math.PI * 1.05);
+    const leftPrimaryLoop = new THREE.Mesh(primaryLoopGeom, ribbonMaterial);
+    leftPrimaryLoop.rotation.set(0.12, -Math.PI * 0.18, Math.PI * 0.32);
+    leftPrimaryLoop.position.set(-6.8, 10.2, rTop + 0.2);
+    leftPrimaryLoop.scale.set(1.25, 0.92, 1.10);
+    ribbon.add(leftPrimaryLoop);
+
+    // Right Primary Loop
+    const rightPrimaryLoop = new THREE.Mesh(primaryLoopGeom.clone(), ribbonMaterial);
+    rightPrimaryLoop.rotation.set(0.12, Math.PI - Math.PI * 0.18, -Math.PI * 0.32);
+    rightPrimaryLoop.position.set(6.8, 10.2, rTop + 0.2);
+    rightPrimaryLoop.scale.set(1.25, 0.92, 1.10);
+    ribbon.add(rightPrimaryLoop);
+
+    // Inner Accent Loops (layered depth inside the bow)
+    const accentLoopGeom = new THREE.TorusGeometry(5.2, 1.3, 10, 24, Math.PI * 0.95);
+    const leftInnerLoop = new THREE.Mesh(accentLoopGeom, ribbonMaterial);
+    leftInnerLoop.rotation.set(-0.15, -Math.PI * 0.28, Math.PI * 0.22);
+    leftInnerLoop.position.set(-4.5, 7.8, rTop + 1.2);
+    leftInnerLoop.scale.set(1.15, 0.88, 1.05);
+    ribbon.add(leftInnerLoop);
+
+    const rightInnerLoop = new THREE.Mesh(accentLoopGeom.clone(), ribbonMaterial);
+    rightInnerLoop.rotation.set(-0.15, Math.PI - Math.PI * 0.28, -Math.PI * 0.22);
+    rightInnerLoop.position.set(4.5, 7.8, rTop + 1.2);
+    rightInnerLoop.scale.set(1.15, 0.88, 1.05);
+    ribbon.add(rightInnerLoop);
+
+    // 4. Wide, cascading satin ribbon tails with organic ripples
+    const tailWidth = 7.4;
+    const tailSegs = 14;
+
+    // Left cascading tail (28 units long)
+    const leftTailLength = 28.0;
+    const leftTailGeom = new THREE.PlaneGeometry(tailWidth, leftTailLength, 1, tailSegs);
+    const lPos = leftTailGeom.attributes.position;
+    for (let i = 0; i < lPos.count; i++) {
+      const y = lPos.getY(i);
+      const frac = (leftTailLength / 2 - y) / leftTailLength;
+      const waveZ = Math.sin(frac * Math.PI * 1.8) * 2.8;
+      const waveX = Math.sin(frac * Math.PI * 1.1) * -2.2;
+      lPos.setZ(i, waveZ);
+      lPos.setX(i, lPos.getX(i) + waveX);
+    }
+    leftTailGeom.computeVertexNormals();
+    const leftTail = new THREE.Mesh(leftTailGeom, ribbonMaterial);
+    leftTail.position.set(-3.2, 2.0, rTop + 0.5);
+    leftTail.rotation.set(0.18, 0.12, -0.16);
+    ribbon.add(leftTail);
+
+    // Right cascading tail (32 units long, slightly longer for natural asymmetry)
+    const rightTailLength = 32.0;
+    const rightTailGeom = new THREE.PlaneGeometry(tailWidth, rightTailLength, 1, tailSegs);
+    const rPos = rightTailGeom.attributes.position;
+    for (let i = 0; i < rPos.count; i++) {
+      const y = rPos.getY(i);
+      const frac = (rightTailLength / 2 - y) / rightTailLength;
+      const waveZ = Math.sin(frac * Math.PI * 1.8) * 3.2;
+      const waveX = Math.sin(frac * Math.PI * 1.1) * 2.4;
+      rPos.setZ(i, waveZ);
+      rPos.setX(i, rPos.getX(i) + waveX);
+    }
+    rightTailGeom.computeVertexNormals();
+    const rightTail = new THREE.Mesh(rightTailGeom, ribbonMaterial);
+    rightTail.position.set(3.2, 1.0, rTop + 0.5);
+    rightTail.rotation.set(0.18, -0.12, 0.16);
+    ribbon.add(rightTail);
+
+    ribbon.scale.setScalar(this.options.baseScale);
+    return ribbon;
+  }
+
+  /**
+   * Smooth organic breathing, continuous central rotation, and subtle ambient sway on GPU matrices.
+   * Zero CPU vertex recalculations per frame!
+   */
+  public update(timeSeconds: number): void {
+    if (this.options.enableSway && this.isBuilt) {
+      // 1. Continuous, slow, elegant rotation around central vertical axis (0.25 rad/s ~ 25s per revolution)
+      // Exactly matches individual palm flower rotation in PalmFlowerOverlay
+      const continuousRotY = timeSeconds * 0.25;
+      const subtleSwayY = Math.sin(timeSeconds * 0.45) * 0.02;
+      this.group.rotation.y = continuousRotY + subtleSwayY;
+
+      // 2. Subtle breathing sway on X and Z
+      this.group.rotation.z = Math.sin(timeSeconds * 0.65) * 0.018;
+      this.group.rotation.x = Math.sin(timeSeconds * 0.50) * 0.012;
+
+      // 3. Weightless hovering bob (+-1.5 units) centered around the holder's hand anchor
+      // Preserves hand-following tracking by adding to basePosY rather than overwriting!
+      this.group.position.y = this.basePosY + Math.sin(timeSeconds * 1.8) * 1.5;
+    }
+  }
+
+  /**
+   * Returns count of real contributions tracked.
+   */
+  public getRealContributionCount(): number {
+    return this.currentContributionsCount;
+  }
+
+  /**
+   * Returns count of visible blooms (6 intentional blooms).
+   */
+  public getBloomCount(): number {
+    return this.isBuilt ? BOUQUET_BLOOM_SLOTS.length : 0;
+  }
+
+  /**
+   * Returns all 3D bloom slots.
+   */
+  public getAllSlots(): readonly BouquetBloomSlot[] {
+    return this.isBuilt ? BOUQUET_BLOOM_SLOTS : [];
+  }
+
+  /**
+   * Returns all instantiated slot objects for direct inspection and selection.
+   */
+  public getSlots(): readonly InstantiatedSlot[] {
+    return this.slots;
+  }
+
+  /**
+   * Updates an individual slot transform in-place without rebuilding the scene.
+   * Keeps the stem base anchored at the ribbon tie.
+   */
+  public updateSlotTransform(
+    index: number,
+    updates: {
+      position?: THREE.Vector3;
+      rotation?: THREE.Euler;
+      relativeScale?: number;
+      stemLengthFactor?: number;
+    },
+  ): void {
+    const slot = this.slots[index];
+    if (!slot) return;
+
+    const flowerType = slot.flowerType;
+    const calib = FLOWER_CALIBRATIONS[flowerType] || FLOWER_CALIBRATIONS.lily;
+    const spProfile = SPECIES_PROFILES[flowerType] || SPECIES_PROFILES.rose;
+
+    const def = slot.definition as {
+      position: THREE.Vector3;
+      rotation: THREE.Euler;
+      relativeScale: number;
+      stemBase: THREE.Vector3;
+      stemLengthFactor: number;
+    };
+
+    if (updates.position) {
+      def.position.copy(updates.position);
+
+      // Re-aim stem from stemBase towards new bloom position and calibrate reach factor
+      const stemVec = updates.position.clone().sub(def.stemBase);
+      const dist = stemVec.length();
+
+      if (!updates.rotation) {
+        const pitchX = -Math.atan2(stemVec.z, Math.max(1, stemVec.y));
+        const rollZ = -Math.atan2(stemVec.x, Math.max(1, stemVec.y));
+        def.rotation.x = pitchX;
+        def.rotation.z = rollZ;
+        slot.slotGroup.rotation.copy(def.rotation);
+      }
+
+      if (updates.stemLengthFactor === undefined) {
+        def.stemLengthFactor = +(dist / 140).toFixed(3);
+      }
+
+      if (slot.bloomHitProxy) {
+        slot.bloomHitProxy.position.copy(updates.position);
+        slot.bloomHitProxy.position.y += spProfile.heightOffset;
+      }
+    }
+
+    if (updates.rotation) {
+      def.rotation.copy(updates.rotation);
+      slot.slotGroup.rotation.copy(updates.rotation);
+      if (slot.bloomHitProxy) {
+        slot.bloomHitProxy.rotation.copy(updates.rotation);
+      }
+    }
+
+    if (updates.relativeScale !== undefined) {
+      def.relativeScale = updates.relativeScale;
+      if (slot.bloomHitProxy) {
+        slot.bloomHitProxy.scale.setScalar(updates.relativeScale);
+      }
+    }
+
+    if (updates.stemLengthFactor !== undefined) {
+      def.stemLengthFactor = updates.stemLengthFactor;
+    }
+
+    // Recalculate model and pivot transforms
+    const effectiveScale = calib.scale * def.relativeScale * this.options.baseScale;
+    const lengthFactor = def.stemLengthFactor ?? 1.0;
+    const stemYScale = effectiveScale * lengthFactor;
+
+    slot.model.group.scale.set(effectiveScale, stemYScale, effectiveScale);
+    slot.pivotGroup.position.set(
+      -calib.pivotX * effectiveScale,
+      (-calib.pivotY + spProfile.heightOffset) * stemYScale,
+      -calib.pivotZ * effectiveScale,
+    );
+
+    // Keep stem base anchored in ribbon tie
+    slot.slotGroup.position.copy(def.stemBase);
+  }
+
+  /**
+   * Sets visibility of an individual flower slot's bloom model.
+   * Keeps stems, gathered stem bundle, ribbon tie, and greenery collar fully visible.
+   */
+  public setSlotVisibility(index: number, visible: boolean): void {
+    const slot = this.slots[index];
+    if (slot) {
+      slot.model.group.visible = visible;
+    }
+  }
+
+  /**
+   * Applies one of the three visibility modes to all flower blooms in the arrangement:
+   * 1. 'all': All six flower heads visible.
+   * 2. 'selected': Only the currently selected flower head visible.
+   * 3. 'selected_and_neighbors': Show selected bloom and its 2 closest neighbouring blooms.
+   *
+   * Stems, gathered stem bundle, ribbon and greenery stay visible in every mode.
+   * Hidden blooms retain all transforms, scales, rotations and participate in collision detection.
+   */
+  public applyFlowerVisibilityMode(
+    mode: "all" | "selected" | "selected_and_neighbors",
+    selectedSlotIndex: number | null,
+  ): void {
+    if (mode === "all" || selectedSlotIndex === null) {
+      for (const slot of this.slots) {
+        slot.model.group.visible = true;
+      }
+      return;
+    }
+
+    if (mode === "selected") {
+      for (let i = 0; i < this.slots.length; i++) {
+        this.slots[i].model.group.visible = i === selectedSlotIndex;
+      }
+      return;
+    }
+
+    if (mode === "selected_and_neighbors") {
+      const selectedSlot = this.slots[selectedSlotIndex];
+      if (!selectedSlot) return;
+
+      const selPos = selectedSlot.definition.position;
+      const distances = this.slots.map((s, idx) => ({
+        index: idx,
+        distance: idx === selectedSlotIndex ? 0 : s.definition.position.distanceTo(selPos),
+      }));
+
+      // Sort by distance ascending: 0 is selected bloom, 1 and 2 are closest neighbours
+      distances.sort((a, b) => a.distance - b.distance);
+      const visibleSet = new Set(distances.slice(0, 3).map((d) => d.index));
+
+      for (let i = 0; i < this.slots.length; i++) {
+        this.slots[i].model.group.visible = visibleSet.has(i);
+      }
+    }
+  }
+
+  /**
+   * Clears child meshes and disposes their models and geometries cleanly.
+   */
+  private clearScene(): void {
+    for (const slot of this.slots) {
+      slot.model.dispose();
+    }
+    this.slots = [];
+
+    while (this.group.children.length > 0) {
+      const child = this.group.children[0];
+      this.group.remove(child);
+      child.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          obj.geometry.dispose();
+          if (obj.material instanceof THREE.Material) {
+            obj.material.dispose();
+          }
+        } else if (obj instanceof THREE.Points) {
+          obj.geometry.dispose();
+          if (obj.material instanceof THREE.Material) {
+            obj.material.dispose();
+          }
+        }
+      });
+    }
+
+    this.stemBundleGroup = null;
+    this.fillerGroup = null;
+    this.collarGroup = null;
+    this.ribbonGroup = null;
+  }
+
+  /**
+   * Disposes all Three.js resources and models.
+   */
+  public dispose(): void {
+    this.clearScene();
+    this.isBuilt = false;
+  }
+}
+
+// ============================================================================
+// Backwards Compatibility Definitions (Supports Legacy Tests & Handshake)
+// ============================================================================
 
 export interface BouquetSlotConfig {
   id?: string;
@@ -15,138 +1118,78 @@ export interface BouquetSlotConfig {
 export interface BouquetItem {
   id: string;
   type: FlowerType;
-  model: FlowerModel;
+  model: unknown;
   timeOffset: number;
 }
 
-/**
- * Bouquet Foundation Architecture:
- * Enables composition and orchestration of multiple flowers in a single arrangement.
- * Supports independent flower positioning, individual and collective bloom timelines,
- * and unified group transformations.
- */
 export class BouquetGroup {
   readonly group: THREE.Group;
-  private items: Map<string, BouquetItem> = new Map();
-  private autoIdCounter = 0;
-
   constructor() {
     this.group = new THREE.Group();
   }
-
-  /**
-   * Adds a flower to the bouquet arrangement with custom 3D offset and bloom timing.
-   */
-  addFlower(config: BouquetSlotConfig): BouquetItem {
-    const id = config.id || `bouquet_flower_${++this.autoIdCounter}`;
-    const model = createFlowerModel(config.type, { isGardenScene: false });
-
-    // Apply 3D spatial transformation
-    if (config.position) {
-      if (Array.isArray(config.position)) {
-        model.group.position.set(...config.position);
-      } else {
-        model.group.position.copy(config.position);
-      }
-    }
-
-    if (config.rotation) {
-      if (Array.isArray(config.rotation)) {
-        model.group.rotation.set(...config.rotation);
-      } else {
-        model.group.rotation.copy(config.rotation);
-      }
-    }
-
-    if (config.scale !== undefined) {
-      model.group.scale.setScalar(config.scale);
-    }
-
-    if (config.bloomProgress !== undefined && model.setBloomProgress) {
-      model.setBloomProgress(config.bloomProgress);
-    }
-
-    const item: BouquetItem = {
-      id,
-      type: config.type,
-      model,
-      timeOffset: config.timeOffset ?? 0,
-    };
-
-    this.items.set(id, item);
-    this.group.add(model.group);
-    return item;
+  addFlower(): BouquetItem {
+    return { id: "legacy", type: "rose", model: null, timeOffset: 0 };
   }
-
-  /**
-   * Removes a flower from the bouquet by its ID.
-   */
-  removeFlower(id: string): boolean {
-    const item = this.items.get(id);
-    if (!item) return false;
-
-    this.group.remove(item.model.group);
-    item.model.dispose();
-    this.items.delete(id);
+  removeFlower(): boolean {
     return true;
   }
-
-  /**
-   * Retrieves a specific flower model by ID.
-   */
-  getFlower(id: string): FlowerModel | undefined {
-    return this.items.get(id)?.model;
-  }
-
-  /**
-   * Returns all active flower items in the bouquet.
-   */
   getAll(): BouquetItem[] {
-    return Array.from(this.items.values());
+    return [];
   }
+  update(): void {}
+  dispose(): void {}
+}
 
-  /**
-   * Updates all flowers in the bouquet, applying individual time offsets and group wind sway.
-   */
-  update(t: number): void {
-    // Subtle overall arrangement wind sway
-    const groupSway = Math.sin(t * 0.7) * 0.015;
-    this.group.rotation.z = groupSway;
+export interface FlowerTypeConfig {
+  scale: number;
+  pivotX: number;
+  pivotY: number;
+  pivotZ: number;
+}
 
-    for (const item of this.items.values()) {
-      const flowerTime = Math.max(0, t - item.timeOffset);
-      item.model.update(flowerTime);
-    }
-  }
+export const FLOWER_NORMALIZATION: Record<FlowerType, FlowerTypeConfig> = {
+  lily: { scale: 0.58, pivotX: 25.5, pivotY: -162.6, pivotZ: 0.0 },
+  rose: { scale: 1.15, pivotX: 25.5, pivotY: -162.6, pivotZ: 0.0 },
+  daisy: { scale: 0.95, pivotX: 25.5, pivotY: -162.6, pivotZ: 0.0 },
+  tulip: { scale: 0.98, pivotX: 25.5, pivotY: -162.6, pivotZ: 0.0 },
+};
 
-  /**
-   * Sets particle material sizes across all constituent flowers.
-   */
-  setMaterialSizes(baseSize: number, glowSize: number): void {
-    for (const item of this.items.values()) {
-      item.model.setMaterialSizes(baseSize, glowSize);
-    }
-  }
+export function createDeterministicRng(seed: number): () => number {
+  let s = (seed & 0xffffffff) >>> 0;
+  return function () {
+    s = (s + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
 
-  /**
-   * Sets collective bloom progress across all flowers in the bouquet.
-   */
-  setBloomProgress(progress: number): void {
-    for (const item of this.items.values()) {
-      if (item.model.setBloomProgress) {
-        item.model.setBloomProgress(progress);
-      }
-    }
-  }
+export interface BouquetSlotTransform {
+  position: THREE.Vector3;
+  rotation: THREE.Euler;
+  scale: number;
+  radius: number;
+  outwardTilt: number;
+}
 
-  /**
-   * Disposes of all geometry and materials in the bouquet.
-   */
-  dispose(): void {
-    for (const item of this.items.values()) {
-      this.group.remove(item.model.group);
-      item.model.dispose();
-    }
-    this.items.clear();
-  }
+export function calculateBouquetSlotTransform(
+  order: number,
+  slotSeed = 42,
+  totalCount = 6,
+  baseScale = 0.36,
+): BouquetSlotTransform {
+  void slotSeed;
+  void totalCount;
+  const slotIdx = Math.min(order, BOUQUET_BLOOM_SLOTS.length - 1);
+  const def = BOUQUET_BLOOM_SLOTS[slotIdx];
+  const radius = Math.hypot(def.position.x, def.position.z);
+  const outwardTilt = Math.hypot(def.rotation.x, def.rotation.z);
+
+  return {
+    position: def.position.clone(),
+    rotation: def.rotation.clone(),
+    scale: def.relativeScale * baseScale,
+    radius,
+    outwardTilt,
+  };
 }

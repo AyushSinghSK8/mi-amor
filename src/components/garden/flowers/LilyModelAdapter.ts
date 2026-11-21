@@ -19,6 +19,7 @@ import {
 export class LilyModelAdapter implements FlowerModel {
   readonly group: THREE.Group;
   private isGardenScene: boolean;
+  private bloomScale = 1.0;
   private engine: LilyumEngine | null = null;
 
   // Preview-specific particle system (active when isGardenScene is false)
@@ -37,8 +38,9 @@ export class LilyModelAdapter implements FlowerModel {
   private readonly gy = lilyumData.gy;
   private readonly HS = lilyumData.HS;
 
-  constructor(options?: { isGardenScene?: boolean }) {
+  constructor(options?: { isGardenScene?: boolean; bloomScale?: number }) {
     this.isGardenScene = options?.isGardenScene ?? true;
+    this.bloomScale = options?.bloomScale ?? 1.0;
     this.group = new THREE.Group();
 
     if (this.isGardenScene) {
@@ -174,10 +176,10 @@ export class LilyModelAdapter implements FlowerModel {
     const cupRings = 24;
     for (let ring = 0; ring <= cupRings; ring++) {
       const frac = ring / cupRings;
-      const yLoc = lerp(-20, 4, frac); // from stem apex (-20) up to petal bases (+4)
+      const yLoc = lerp(-20, 4 * this.bloomScale, frac); // from stem apex (-20) up to petal bases (+4)
       const rCup = frac < 0.75
-        ? lerp(4.2, 8.5, frac / 0.75) // flares smoothly from stem diameter to petal ring
-        : lerp(8.5, 11.2, (frac - 0.75) / 0.25); // cups outer base of the 6 petals
+        ? lerp(4.2, 8.5 * this.bloomScale, frac / 0.75) // flares smoothly from stem diameter to petal ring
+        : lerp(8.5 * this.bloomScale, 11.2 * this.bloomScale, (frac - 0.75) / 0.25); // cups outer base of the 6 petals
 
       const kSteps = 16;
       for (let k = 0; k < kSteps; k++) {
@@ -229,7 +231,7 @@ export class LilyModelAdapter implements FlowerModel {
     // 3. Blooming Lily Petals (6 recurved petals in true 3D)
     const petals = lilyumData.petals;
     for (const p of petals) {
-      const Ls = p.L;
+      const Ls = p.L * this.bloomScale;
       const a0 = p.ao;
       const curl = p.curl;
       const { r: rArr, h: hArr } = midrib(Ls, a0, curl);
@@ -241,7 +243,7 @@ export class LilyModelAdapter implements FlowerModel {
         const pr = p.prof[i];
         const { r: rr, h: hh } = interpMidrib(pu, rArr, hArr);
 
-        const wid = p.Wm * pr;
+        const wid = p.Wm * pr * this.bloomScale;
         const ph = p.phi;
 
         const X = rr * Math.cos(ph) - pv * wid * Math.sin(ph);
@@ -254,7 +256,7 @@ export class LilyModelAdapter implements FlowerModel {
         const sz = Y * st + Zp * ct;
 
         const shade =
-          0.55 + 0.45 * Math.min(1, Math.max(0, (sz / p.L) * 0.8 + 0.5));
+          0.55 + 0.45 * Math.min(1, Math.max(0, (sz / Ls) * 0.8 + 0.5));
         const rCol = p.base[i][0] * shade;
         const gCol = p.base[i][1] * shade;
         const bCol = p.base[i][2] * shade;
@@ -270,7 +272,7 @@ export class LilyModelAdapter implements FlowerModel {
     // Filaments sized to nestle gracefully inside the throat of the blooming petals
     const stam = lilyumData.stam;
     for (const sdat of stam) {
-      const Ls = 145 * this.S;
+      const Ls = 145 * this.S * this.bloomScale;
       const { r: rArr, h: hArr } = midrib(Ls, 0.75, 0.65);
       const ph = sdat.phi;
 
@@ -304,8 +306,8 @@ export class LilyModelAdapter implements FlowerModel {
 
       // Anther particles positioned directly on 3D filament tip
       for (let j = 0; j < sdat.an.length; j++) {
-        const anTan = sdat.an[j][0] * 3.6 * this.S;
-        const anNorm = sdat.an[j][1] * 2.2 * this.S;
+        const anTan = sdat.an[j][0] * 3.6 * this.S * this.bloomScale;
+        const anNorm = sdat.an[j][1] * 2.2 * this.S * this.bloomScale;
         const acNoise = 0.8 + 0.4 * Math.abs(Math.sin(j * 17.3));
 
         const aX = tx + anTan * tanX + anNorm * Math.cos(ph) * 0.4;
@@ -351,6 +353,13 @@ export class LilyModelAdapter implements FlowerModel {
     if (this.engine) {
       const effectiveT = 5.0 + this.manualProgress * 10.0;
       this.engine.update(effectiveT);
+    }
+  }
+
+  setBloomScale(scale: number): void {
+    this.bloomScale = Math.max(0.1, scale);
+    if (!this.isGardenScene) {
+      this.updatePreview();
     }
   }
 

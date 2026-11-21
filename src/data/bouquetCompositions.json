@@ -1,0 +1,1479 @@
+{
+  "version": "1.0.0",
+  "lastModified": "2026-11-20T18:21:45.203Z",
+  "compositions": {
+    "lily_lily": {
+      "id": "lily_lily",
+      "primarySpecies": "lily",
+      "secondarySpecies": "lily",
+      "title": "Royal Stargazer",
+      "subtitle": "Pure Monochromatic Stargazer Lilies",
+      "designNotes": "All 6 blooms are majestic lilies. Crown elevated to Y=204 with broad radial fanning, giving recurved tepals ample negative space to avoid clipping.",
+      "ribbonRadius": {
+        "top": 7.8,
+        "bottom": 7
+      },
+      "stemBundleOuterRadius": 5.2,
+      "slots": [
+        {
+          "index": 0,
+          "role": "focal",
+          "species": "lily",
+          "position": {
+            "x": -90,
+            "y": 140,
+            "z": 15
+          },
+          "rotation": {
+            "x": 0,
+            "y": 0,
+            "z": 0.785
+          },
+          "relativeScale": 1.02,
+          "stemBase": {
+            "x": -0.9,
+            "y": 6,
+            "z": 1.8
+          },
+          "stemLengthFactor": 1.153
+        },
+        {
+          "index": 1,
+          "role": "crown",
+          "species": "lily",
+          "position": {
+            "x": 0,
+            "y": 150,
+            "z": 100
+          },
+          "rotation": {
+            "x": 0.785,
+            "y": 0,
+            "z": -0.004
+          },
+          "relativeScale": 1.04,
+          "stemBase": {
+            "x": -0.6,
+            "y": 10,
+            "z": -1.5
+          },
+          "stemLengthFactor": 1.235
+        },
+        {
+          "index": 2,
+          "role": "mid_right",
+          "species": "lily",
+          "position": {
+            "x": 90,
+            "y": 140,
+            "z": -15
+          },
+          "rotation": {
+            "x": 0.03,
+            "y": -0.153,
+            "z": -0.765
+          },
+          "relativeScale": 0.98,
+          "stemBase": {
+            "x": 2.2,
+            "y": 8,
+            "z": 0.2
+          },
+          "stemLengthFactor": 0.98
+        },
+        {
+          "index": 3,
+          "role": "mid_left",
+          "species": "lily",
+          "position": {
+            "x": -112.69,
+            "y": 201.3,
+            "z": -17.46
+          },
+          "rotation": {
+            "x": 0.3,
+            "y": -0.463,
+            "z": 0.418
+          },
+          "relativeScale": 0.93,
+          "stemBase": {
+            "x": -2.2,
+            "y": 8,
+            "z": 0.2
+          },
+          "stemLengthFactor": 1.595
+        },
+        {
+          "index": 4,
+          "role": "accent",
+          "species": "lily",
+          "position": {
+            "x": 0,
+            "y": 220,
+            "z": 100
+          },
+          "rotation": {
+            "x": 0.262,
+            "y": 0,
+            "z": 0.006
+          },
+          "relativeScale": 1.05,
+          "stemBase": {
+            "x": 1.2,
+            "y": 4,
+            "z": 1.8
+          },
+          "stemLengthFactor": 1.695
+        },
+        {
+          "index": 5,
+          "role": "rear_depth",
+          "species": "lily",
+          "position": {
+            "x": 20.27,
+            "y": 220,
+            "z": -73.34
+          },
+          "rotation": {
+            "x": 0.264,
+            "y": 0.097,
+            "z": -0.231
+          },
+          "relativeScale": 0.93,
+          "stemBase": {
+            "x": 0.6,
+            "y": 10,
+            "z": -1.5
+          },
+          "stemLengthFactor": 1.592
+        }
+      ]
+    },
+    "lily_rose": {
+      "id": "lily_rose",
+      "primarySpecies": "lily",
+      "secondarySpecies": "rose",
+      "title": "Enchanted Romance",
+      "subtitle": "Majestic Lilies with Romantic Garden Roses",
+      "designNotes": "Lilies command the apex crown and front focal spot; compact multi-petal roses fill mid-flanks and accent with rich textural contrast.",
+      "ribbonRadius": {
+        "top": 7.6,
+        "bottom": 6.8
+      },
+      "stemBundleOuterRadius": 5,
+      "slots": [
+        {
+          "index": 0,
+          "role": "focal",
+          "species": "lily",
+          "position": {
+            "x": -193.61,
+            "y": 135.4,
+            "z": -179.73
+          },
+          "rotation": {
+            "x": 0.96,
+            "y": -0.908,
+            "z": 0.908
+          },
+          "relativeScale": 0.89,
+          "stemBase": {
+            "x": -0.8,
+            "y": 6,
+            "z": 1.8
+          },
+          "stemLengthFactor": 1.25
+        },
+        {
+          "index": 1,
+          "role": "crown",
+          "species": "lily",
+          "position": {
+            "x": 27.96,
+            "y": 93.82,
+            "z": -153.42
+          },
+          "rotation": {
+            "x": 2.502,
+            "y": 0.601,
+            "z": 3.005
+          },
+          "relativeScale": 1,
+          "stemBase": {
+            "x": -0.6,
+            "y": 10,
+            "z": -1.5
+          },
+          "stemLengthFactor": 0.94
+        },
+        {
+          "index": 2,
+          "role": "mid_right",
+          "species": "lily",
+          "position": {
+            "x": 97.42,
+            "y": 144,
+            "z": -15.19
+          },
+          "rotation": {
+            "x": 0.23,
+            "y": 0.44,
+            "z": -0.656
+          },
+          "relativeScale": 1,
+          "stemBase": {
+            "x": 2.2,
+            "y": 8,
+            "z": 0.2
+          },
+          "stemLengthFactor": 0.98
+        },
+        {
+          "index": 3,
+          "role": "mid_left",
+          "species": "rose",
+          "position": {
+            "x": -7.18,
+            "y": 97.57,
+            "z": 53.02
+          },
+          "rotation": {
+            "x": 1.889,
+            "y": -0.824,
+            "z": 2.239
+          },
+          "relativeScale": 1.05,
+          "stemBase": {
+            "x": -2.2,
+            "y": 8,
+            "z": 0.2
+          },
+          "stemLengthFactor": 1.05
+        },
+        {
+          "index": 4,
+          "role": "accent",
+          "species": "rose",
+          "position": {
+            "x": 35.07,
+            "y": 96,
+            "z": 27.62
+          },
+          "rotation": {
+            "x": 0.608,
+            "y": 0.554,
+            "z": -0.183
+          },
+          "relativeScale": 1.09,
+          "stemBase": {
+            "x": 1.2,
+            "y": 4,
+            "z": 1.8
+          },
+          "stemLengthFactor": 0.91
+        },
+        {
+          "index": 5,
+          "role": "rear_depth",
+          "species": "rose",
+          "position": {
+            "x": 33.67,
+            "y": 169.48,
+            "z": -108.85
+          },
+          "rotation": {
+            "x": 2.446,
+            "y": 0.562,
+            "z": -2.713
+          },
+          "relativeScale": 1,
+          "stemBase": {
+            "x": 0.6,
+            "y": 10,
+            "z": -1.5
+          },
+          "stemLengthFactor": 0.95
+        }
+      ]
+    },
+    "lily_daisy": {
+      "id": "lily_daisy",
+      "primarySpecies": "lily",
+      "secondarySpecies": "daisy",
+      "title": "Summer Meadow Luxe",
+      "subtitle": "Showstopping Lilies with Bright Meadow Daisies",
+      "designNotes": "Wide star lilies provide architectural height and presence; flat golden-button daisies angle forward at mid and lower tiers.",
+      "ribbonRadius": {
+        "top": 7.6,
+        "bottom": 6.8
+      },
+      "stemBundleOuterRadius": 5,
+      "slots": [
+        {
+          "index": 0,
+          "role": "focal",
+          "species": "lily",
+          "position": {
+            "x": -10,
+            "y": 150,
+            "z": -120
+          },
+          "rotation": {
+            "x": 0.702,
+            "y": 0,
+            "z": 0.064
+          },
+          "relativeScale": 0.87,
+          "stemBase": {
+            "x": -0.8,
+            "y": 6,
+            "z": 1.8
+          },
+          "stemLengthFactor": 1.349
+        },
+        {
+          "index": 1,
+          "role": "crown",
+          "species": "lily",
+          "position": {
+            "x": -14,
+            "y": 198,
+            "z": -20
+          },
+          "rotation": {
+            "x": 2.877,
+            "y": -0.213,
+            "z": -2.592
+          },
+          "relativeScale": 0.9,
+          "stemBase": {
+            "x": -0.6,
+            "y": 10,
+            "z": -1.5
+          },
+          "stemLengthFactor": 1.32
+        },
+        {
+          "index": 2,
+          "role": "mid_right",
+          "species": "lily",
+          "position": {
+            "x": 58.93,
+            "y": 136.71,
+            "z": 121.58
+          },
+          "rotation": {
+            "x": 2.402,
+            "y": -0.852,
+            "z": 2.731
+          },
+          "relativeScale": 0.92,
+          "stemBase": {
+            "x": 2.2,
+            "y": 8,
+            "z": 0.2
+          },
+          "stemLengthFactor": 1.32
+        },
+        {
+          "index": 3,
+          "role": "mid_left",
+          "species": "daisy",
+          "position": {
+            "x": -84.84,
+            "y": 46.97,
+            "z": -189.75
+          },
+          "rotation": {
+            "x": 1.608,
+            "y": -0.827,
+            "z": 1.359
+          },
+          "relativeScale": 1.01,
+          "stemBase": {
+            "x": -2.2,
+            "y": 8,
+            "z": 0.2
+          },
+          "stemLengthFactor": 1.26
+        },
+        {
+          "index": 4,
+          "role": "accent",
+          "species": "daisy",
+          "position": {
+            "x": 26,
+            "y": 96,
+            "z": 42
+          },
+          "rotation": {
+            "x": 1.175,
+            "y": 0.801,
+            "z": -1.033
+          },
+          "relativeScale": 1.01,
+          "stemBase": {
+            "x": 1.2,
+            "y": 4,
+            "z": 1.8
+          },
+          "stemLengthFactor": 1.27
+        },
+        {
+          "index": 5,
+          "role": "rear_depth",
+          "species": "daisy",
+          "position": {
+            "x": 0,
+            "y": 256,
+            "z": 0
+          },
+          "rotation": {
+            "x": -0.006,
+            "y": 0,
+            "z": 0.002
+          },
+          "relativeScale": 1.01,
+          "stemBase": {
+            "x": 0.6,
+            "y": 10,
+            "z": -1.5
+          },
+          "stemLengthFactor": 1.757
+        }
+      ]
+    },
+    "lily_tulip": {
+      "id": "lily_tulip",
+      "primarySpecies": "lily",
+      "secondarySpecies": "tulip",
+      "title": "Imperial Spring",
+      "subtitle": "Majestic Lilies with Sculptural Dutch Tulips",
+      "designNotes": "Graceful contrast between expansive reflexed lilies and slender vertical tulip goblets.",
+      "ribbonRadius": {
+        "top": 7.6,
+        "bottom": 6.8
+      },
+      "stemBundleOuterRadius": 5,
+      "slots": [
+        {
+          "index": 0,
+          "role": "focal",
+          "species": "lily",
+          "position": {
+            "x": -20,
+            "y": 126,
+            "z": 30
+          },
+          "rotation": {
+            "x": -0.18,
+            "y": 0,
+            "z": 0
+          },
+          "relativeScale": 1.04,
+          "stemBase": {
+            "x": -0.8,
+            "y": 6,
+            "z": 1.8
+          },
+          "stemLengthFactor": 0.84
+        },
+        {
+          "index": 1,
+          "role": "crown",
+          "species": "lily",
+          "position": {
+            "x": -14,
+            "y": 198,
+            "z": -20
+          },
+          "rotation": {
+            "x": -0.24,
+            "y": -0.08,
+            "z": 0.06
+          },
+          "relativeScale": 1.02,
+          "stemBase": {
+            "x": -0.6,
+            "y": 10,
+            "z": -1.5
+          },
+          "stemLengthFactor": 1.24
+        },
+        {
+          "index": 2,
+          "role": "mid_right",
+          "species": "lily",
+          "position": {
+            "x": 52,
+            "y": 144,
+            "z": 8
+          },
+          "rotation": {
+            "x": -0.16,
+            "y": 0.36,
+            "z": -0.3
+          },
+          "relativeScale": 0.98,
+          "stemBase": {
+            "x": 2.2,
+            "y": 8,
+            "z": 0.2
+          },
+          "stemLengthFactor": 0.98
+        },
+        {
+          "index": 3,
+          "role": "mid_left",
+          "species": "tulip",
+          "position": {
+            "x": -54,
+            "y": 150,
+            "z": -8
+          },
+          "rotation": {
+            "x": -0.14,
+            "y": -0.3,
+            "z": 0.24
+          },
+          "relativeScale": 0.98,
+          "stemBase": {
+            "x": -2.2,
+            "y": 8,
+            "z": 0.2
+          },
+          "stemLengthFactor": 1
+        },
+        {
+          "index": 4,
+          "role": "accent",
+          "species": "tulip",
+          "position": {
+            "x": 26,
+            "y": 96,
+            "z": 42
+          },
+          "rotation": {
+            "x": 0.12,
+            "y": 0.06,
+            "z": -0.04
+          },
+          "relativeScale": 1,
+          "stemBase": {
+            "x": 1.2,
+            "y": 4,
+            "z": 1.8
+          },
+          "stemLengthFactor": 0.68
+        },
+        {
+          "index": 5,
+          "role": "rear_depth",
+          "species": "tulip",
+          "position": {
+            "x": 28,
+            "y": 166,
+            "z": -46
+          },
+          "rotation": {
+            "x": -0.26,
+            "y": 0.1,
+            "z": -0.06
+          },
+          "relativeScale": 0.98,
+          "stemBase": {
+            "x": 0.6,
+            "y": 10,
+            "z": -1.5
+          },
+          "stemLengthFactor": 1.06
+        }
+      ]
+    },
+    "rose_rose": {
+      "id": "rose_rose",
+      "primarySpecies": "rose",
+      "secondarySpecies": "rose",
+      "title": "English Garden Classic",
+      "subtitle": "Lush Velvet Monochromatic Roses",
+      "designNotes": "All 6 blooms are full, dense roses. Tight spherical canopy dome with harmonious multi-petal rosettes.",
+      "ribbonRadius": {
+        "top": 7.5,
+        "bottom": 6.8
+      },
+      "stemBundleOuterRadius": 4.8,
+      "slots": [
+        {
+          "index": 0,
+          "role": "focal",
+          "species": "rose",
+          "position": {
+            "x": -18,
+            "y": 126,
+            "z": 28
+          },
+          "rotation": {
+            "x": -0.18,
+            "y": 0,
+            "z": 0
+          },
+          "relativeScale": 1.04,
+          "stemBase": {
+            "x": -0.8,
+            "y": 6,
+            "z": 1.8
+          },
+          "stemLengthFactor": 0.84
+        },
+        {
+          "index": 1,
+          "role": "crown",
+          "species": "rose",
+          "position": {
+            "x": -12,
+            "y": 192,
+            "z": -18
+          },
+          "rotation": {
+            "x": -0.24,
+            "y": -0.08,
+            "z": 0.06
+          },
+          "relativeScale": 1.02,
+          "stemBase": {
+            "x": -0.6,
+            "y": 10,
+            "z": -1.5
+          },
+          "stemLengthFactor": 1.22
+        },
+        {
+          "index": 2,
+          "role": "mid_right",
+          "species": "rose",
+          "position": {
+            "x": 50,
+            "y": 142,
+            "z": 6
+          },
+          "rotation": {
+            "x": -0.16,
+            "y": 0.36,
+            "z": -0.3
+          },
+          "relativeScale": 0.98,
+          "stemBase": {
+            "x": 2.2,
+            "y": 8,
+            "z": 0.2
+          },
+          "stemLengthFactor": 0.96
+        },
+        {
+          "index": 3,
+          "role": "mid_left",
+          "species": "rose",
+          "position": {
+            "x": -52,
+            "y": 148,
+            "z": -6
+          },
+          "rotation": {
+            "x": -0.16,
+            "y": -0.36,
+            "z": 0.3
+          },
+          "relativeScale": 0.98,
+          "stemBase": {
+            "x": -2.2,
+            "y": 8,
+            "z": 0.2
+          },
+          "stemLengthFactor": 1
+        },
+        {
+          "index": 4,
+          "role": "accent",
+          "species": "rose",
+          "position": {
+            "x": 24,
+            "y": 98,
+            "z": 40
+          },
+          "rotation": {
+            "x": 0.12,
+            "y": 0.08,
+            "z": -0.05
+          },
+          "relativeScale": 1,
+          "stemBase": {
+            "x": 1.2,
+            "y": 4,
+            "z": 1.8
+          },
+          "stemLengthFactor": 0.68
+        },
+        {
+          "index": 5,
+          "role": "rear_depth",
+          "species": "rose",
+          "position": {
+            "x": 26,
+            "y": 166,
+            "z": -44
+          },
+          "rotation": {
+            "x": -0.26,
+            "y": 0.12,
+            "z": -0.08
+          },
+          "relativeScale": 0.98,
+          "stemBase": {
+            "x": 0.6,
+            "y": 10,
+            "z": -1.5
+          },
+          "stemLengthFactor": 1.06
+        }
+      ]
+    },
+    "rose_daisy": {
+      "id": "rose_daisy",
+      "primarySpecies": "rose",
+      "secondarySpecies": "daisy",
+      "title": "Vintage Country Cottage",
+      "subtitle": "Romantic Garden Roses with Cheerful Daisies",
+      "designNotes": "Velvet spiral rosettes paired with flat ray-petal daisies. Rich organic surface diversity.",
+      "ribbonRadius": {
+        "top": 7.5,
+        "bottom": 6.8
+      },
+      "stemBundleOuterRadius": 4.8,
+      "slots": [
+        {
+          "index": 0,
+          "role": "focal",
+          "species": "rose",
+          "position": {
+            "x": -18,
+            "y": 126,
+            "z": 28
+          },
+          "rotation": {
+            "x": -0.18,
+            "y": 0,
+            "z": 0
+          },
+          "relativeScale": 1.04,
+          "stemBase": {
+            "x": -0.8,
+            "y": 6,
+            "z": 1.8
+          },
+          "stemLengthFactor": 0.84
+        },
+        {
+          "index": 1,
+          "role": "crown",
+          "species": "rose",
+          "position": {
+            "x": -12,
+            "y": 192,
+            "z": -18
+          },
+          "rotation": {
+            "x": -0.24,
+            "y": -0.08,
+            "z": 0.06
+          },
+          "relativeScale": 1.02,
+          "stemBase": {
+            "x": -0.6,
+            "y": 10,
+            "z": -1.5
+          },
+          "stemLengthFactor": 1.22
+        },
+        {
+          "index": 2,
+          "role": "mid_right",
+          "species": "rose",
+          "position": {
+            "x": 50,
+            "y": 142,
+            "z": 6
+          },
+          "rotation": {
+            "x": -0.16,
+            "y": 0.36,
+            "z": -0.3
+          },
+          "relativeScale": 0.98,
+          "stemBase": {
+            "x": 2.2,
+            "y": 8,
+            "z": 0.2
+          },
+          "stemLengthFactor": 0.96
+        },
+        {
+          "index": 3,
+          "role": "mid_left",
+          "species": "daisy",
+          "position": {
+            "x": -52,
+            "y": 150,
+            "z": -6
+          },
+          "rotation": {
+            "x": -0.12,
+            "y": -0.32,
+            "z": 0.26
+          },
+          "relativeScale": 0.98,
+          "stemBase": {
+            "x": -2.2,
+            "y": 8,
+            "z": 0.2
+          },
+          "stemLengthFactor": 1
+        },
+        {
+          "index": 4,
+          "role": "accent",
+          "species": "daisy",
+          "position": {
+            "x": 24,
+            "y": 98,
+            "z": 40
+          },
+          "rotation": {
+            "x": 0.16,
+            "y": 0.1,
+            "z": -0.06
+          },
+          "relativeScale": 1,
+          "stemBase": {
+            "x": 1.2,
+            "y": 4,
+            "z": 1.8
+          },
+          "stemLengthFactor": 0.68
+        },
+        {
+          "index": 5,
+          "role": "rear_depth",
+          "species": "daisy",
+          "position": {
+            "x": 26,
+            "y": 166,
+            "z": -42
+          },
+          "rotation": {
+            "x": -0.24,
+            "y": 0.12,
+            "z": -0.08
+          },
+          "relativeScale": 0.98,
+          "stemBase": {
+            "x": 0.6,
+            "y": 10,
+            "z": -1.5
+          },
+          "stemLengthFactor": 1.06
+        }
+      ]
+    },
+    "rose_tulip": {
+      "id": "rose_tulip",
+      "primarySpecies": "rose",
+      "secondarySpecies": "tulip",
+      "title": "Parisian Elegance",
+      "subtitle": "Classic Red Roses with Graceful Spring Tulips",
+      "designNotes": "Full romantic rose blooms anchored with upright, architectural tulip chalices.",
+      "ribbonRadius": {
+        "top": 7.5,
+        "bottom": 6.8
+      },
+      "stemBundleOuterRadius": 4.8,
+      "slots": [
+        {
+          "index": 0,
+          "role": "focal",
+          "species": "rose",
+          "position": {
+            "x": -18,
+            "y": 126,
+            "z": 28
+          },
+          "rotation": {
+            "x": -0.18,
+            "y": 0,
+            "z": 0
+          },
+          "relativeScale": 1.04,
+          "stemBase": {
+            "x": -0.8,
+            "y": 6,
+            "z": 1.8
+          },
+          "stemLengthFactor": 0.84
+        },
+        {
+          "index": 1,
+          "role": "crown",
+          "species": "rose",
+          "position": {
+            "x": -12,
+            "y": 194,
+            "z": -18
+          },
+          "rotation": {
+            "x": -0.24,
+            "y": -0.08,
+            "z": 0.06
+          },
+          "relativeScale": 1.02,
+          "stemBase": {
+            "x": -0.6,
+            "y": 10,
+            "z": -1.5
+          },
+          "stemLengthFactor": 1.24
+        },
+        {
+          "index": 2,
+          "role": "mid_right",
+          "species": "rose",
+          "position": {
+            "x": 50,
+            "y": 142,
+            "z": 6
+          },
+          "rotation": {
+            "x": -0.16,
+            "y": 0.36,
+            "z": -0.3
+          },
+          "relativeScale": 0.98,
+          "stemBase": {
+            "x": 2.2,
+            "y": 8,
+            "z": 0.2
+          },
+          "stemLengthFactor": 0.96
+        },
+        {
+          "index": 3,
+          "role": "mid_left",
+          "species": "tulip",
+          "position": {
+            "x": -52,
+            "y": 148,
+            "z": -6
+          },
+          "rotation": {
+            "x": -0.14,
+            "y": -0.32,
+            "z": 0.26
+          },
+          "relativeScale": 0.98,
+          "stemBase": {
+            "x": -2.2,
+            "y": 8,
+            "z": 0.2
+          },
+          "stemLengthFactor": 1
+        },
+        {
+          "index": 4,
+          "role": "accent",
+          "species": "tulip",
+          "position": {
+            "x": 24,
+            "y": 98,
+            "z": 40
+          },
+          "rotation": {
+            "x": 0.12,
+            "y": 0.08,
+            "z": -0.05
+          },
+          "relativeScale": 1,
+          "stemBase": {
+            "x": 1.2,
+            "y": 4,
+            "z": 1.8
+          },
+          "stemLengthFactor": 0.68
+        },
+        {
+          "index": 5,
+          "role": "rear_depth",
+          "species": "tulip",
+          "position": {
+            "x": 26,
+            "y": 166,
+            "z": -44
+          },
+          "rotation": {
+            "x": -0.26,
+            "y": 0.1,
+            "z": -0.06
+          },
+          "relativeScale": 0.98,
+          "stemBase": {
+            "x": 0.6,
+            "y": 10,
+            "z": -1.5
+          },
+          "stemLengthFactor": 1.06
+        }
+      ]
+    },
+    "daisy_daisy": {
+      "id": "daisy_daisy",
+      "primarySpecies": "daisy",
+      "secondarySpecies": "daisy",
+      "title": "Pure Sunshine",
+      "subtitle": "Monochromatic Radiant Meadow Daisies",
+      "designNotes": "All 6 blooms are cheerful daisies, tilted between 15° and 40° toward the viewer to display their golden disks and radiant white ray florets.",
+      "ribbonRadius": {
+        "top": 7.4,
+        "bottom": 6.6
+      },
+      "stemBundleOuterRadius": 4.6,
+      "slots": [
+        {
+          "index": 0,
+          "role": "focal",
+          "species": "daisy",
+          "position": {
+            "x": -18,
+            "y": 124,
+            "z": 28
+          },
+          "rotation": {
+            "x": -0.2,
+            "y": 0,
+            "z": 0
+          },
+          "relativeScale": 1.02,
+          "stemBase": {
+            "x": -0.8,
+            "y": 6,
+            "z": 1.8
+          },
+          "stemLengthFactor": 0.84
+        },
+        {
+          "index": 1,
+          "role": "crown",
+          "species": "daisy",
+          "position": {
+            "x": -12,
+            "y": 192,
+            "z": -16
+          },
+          "rotation": {
+            "x": -0.26,
+            "y": -0.06,
+            "z": 0.04
+          },
+          "relativeScale": 1.02,
+          "stemBase": {
+            "x": -0.6,
+            "y": 10,
+            "z": -1.5
+          },
+          "stemLengthFactor": 1.22
+        },
+        {
+          "index": 2,
+          "role": "mid_right",
+          "species": "daisy",
+          "position": {
+            "x": 48,
+            "y": 140,
+            "z": 6
+          },
+          "rotation": {
+            "x": -0.16,
+            "y": 0.32,
+            "z": -0.28
+          },
+          "relativeScale": 0.98,
+          "stemBase": {
+            "x": 2.2,
+            "y": 8,
+            "z": 0.2
+          },
+          "stemLengthFactor": 0.96
+        },
+        {
+          "index": 3,
+          "role": "mid_left",
+          "species": "daisy",
+          "position": {
+            "x": -50,
+            "y": 146,
+            "z": -6
+          },
+          "rotation": {
+            "x": -0.16,
+            "y": -0.32,
+            "z": 0.28
+          },
+          "relativeScale": 0.98,
+          "stemBase": {
+            "x": -2.2,
+            "y": 8,
+            "z": 0.2
+          },
+          "stemLengthFactor": 1
+        },
+        {
+          "index": 4,
+          "role": "accent",
+          "species": "daisy",
+          "position": {
+            "x": 24,
+            "y": 96,
+            "z": 38
+          },
+          "rotation": {
+            "x": 0.18,
+            "y": 0.12,
+            "z": -0.06
+          },
+          "relativeScale": 1,
+          "stemBase": {
+            "x": 1.2,
+            "y": 4,
+            "z": 1.8
+          },
+          "stemLengthFactor": 0.68
+        },
+        {
+          "index": 5,
+          "role": "rear_depth",
+          "species": "daisy",
+          "position": {
+            "x": 26,
+            "y": 164,
+            "z": -42
+          },
+          "rotation": {
+            "x": -0.24,
+            "y": 0.12,
+            "z": -0.08
+          },
+          "relativeScale": 0.98,
+          "stemBase": {
+            "x": 0.6,
+            "y": 10,
+            "z": -1.5
+          },
+          "stemLengthFactor": 1.06
+        }
+      ]
+    },
+    "daisy_tulip": {
+      "id": "daisy_tulip",
+      "primarySpecies": "daisy",
+      "secondarySpecies": "tulip",
+      "title": "Botanical Wildflower",
+      "subtitle": "Cheerful Daisies with Sculptural Spring Tulips",
+      "designNotes": "Delicate contrast between tall, slender tulip chalices and wide radiant daisy disks nestled beneath them.",
+      "ribbonRadius": {
+        "top": 7.4,
+        "bottom": 6.6
+      },
+      "stemBundleOuterRadius": 4.6,
+      "slots": [
+        {
+          "index": 0,
+          "role": "focal",
+          "species": "daisy",
+          "position": {
+            "x": -18,
+            "y": 124,
+            "z": 28
+          },
+          "rotation": {
+            "x": -0.2,
+            "y": 0,
+            "z": 0
+          },
+          "relativeScale": 1.02,
+          "stemBase": {
+            "x": -0.8,
+            "y": 6,
+            "z": 1.8
+          },
+          "stemLengthFactor": 0.84
+        },
+        {
+          "index": 1,
+          "role": "crown",
+          "species": "daisy",
+          "position": {
+            "x": -12,
+            "y": 192,
+            "z": -16
+          },
+          "rotation": {
+            "x": -0.26,
+            "y": -0.06,
+            "z": 0.04
+          },
+          "relativeScale": 1.02,
+          "stemBase": {
+            "x": -0.6,
+            "y": 10,
+            "z": -1.5
+          },
+          "stemLengthFactor": 1.22
+        },
+        {
+          "index": 2,
+          "role": "mid_right",
+          "species": "daisy",
+          "position": {
+            "x": 48,
+            "y": 140,
+            "z": 6
+          },
+          "rotation": {
+            "x": -0.16,
+            "y": 0.32,
+            "z": -0.28
+          },
+          "relativeScale": 0.98,
+          "stemBase": {
+            "x": 2.2,
+            "y": 8,
+            "z": 0.2
+          },
+          "stemLengthFactor": 0.96
+        },
+        {
+          "index": 3,
+          "role": "mid_left",
+          "species": "tulip",
+          "position": {
+            "x": -52,
+            "y": 148,
+            "z": -6
+          },
+          "rotation": {
+            "x": -0.14,
+            "y": -0.3,
+            "z": 0.24
+          },
+          "relativeScale": 0.98,
+          "stemBase": {
+            "x": -2.2,
+            "y": 8,
+            "z": 0.2
+          },
+          "stemLengthFactor": 1
+        },
+        {
+          "index": 4,
+          "role": "accent",
+          "species": "tulip",
+          "position": {
+            "x": 24,
+            "y": 96,
+            "z": 38
+          },
+          "rotation": {
+            "x": 0.12,
+            "y": 0.08,
+            "z": -0.05
+          },
+          "relativeScale": 1,
+          "stemBase": {
+            "x": 1.2,
+            "y": 4,
+            "z": 1.8
+          },
+          "stemLengthFactor": 0.68
+        },
+        {
+          "index": 5,
+          "role": "rear_depth",
+          "species": "tulip",
+          "position": {
+            "x": 26,
+            "y": 166,
+            "z": -44
+          },
+          "rotation": {
+            "x": -0.26,
+            "y": 0.1,
+            "z": -0.06
+          },
+          "relativeScale": 0.98,
+          "stemBase": {
+            "x": 0.6,
+            "y": 10,
+            "z": -1.5
+          },
+          "stemLengthFactor": 1.06
+        }
+      ]
+    },
+    "tulip_tulip": {
+      "id": "tulip_tulip",
+      "primarySpecies": "tulip",
+      "secondarySpecies": "tulip",
+      "title": "Dutch Masterpiece",
+      "subtitle": "Monochromatic Sculptural Spring Tulips",
+      "designNotes": "All 6 blooms are graceful Dutch tulips arranged in ascending vertical tiers (Y=96 to Y=196) with clean botanical lines.",
+      "ribbonRadius": {
+        "top": 7.4,
+        "bottom": 6.6
+      },
+      "stemBundleOuterRadius": 4.6,
+      "slots": [
+        {
+          "index": 0,
+          "role": "focal",
+          "species": "tulip",
+          "position": {
+            "x": -18,
+            "y": 126,
+            "z": 28
+          },
+          "rotation": {
+            "x": -0.18,
+            "y": 0,
+            "z": 0
+          },
+          "relativeScale": 1.04,
+          "stemBase": {
+            "x": -0.8,
+            "y": 6,
+            "z": 1.8
+          },
+          "stemLengthFactor": 0.84
+        },
+        {
+          "index": 1,
+          "role": "crown",
+          "species": "tulip",
+          "position": {
+            "x": -12,
+            "y": 196,
+            "z": -18
+          },
+          "rotation": {
+            "x": -0.24,
+            "y": -0.08,
+            "z": 0.06
+          },
+          "relativeScale": 1.02,
+          "stemBase": {
+            "x": -0.6,
+            "y": 10,
+            "z": -1.5
+          },
+          "stemLengthFactor": 1.24
+        },
+        {
+          "index": 2,
+          "role": "mid_right",
+          "species": "tulip",
+          "position": {
+            "x": 48,
+            "y": 142,
+            "z": 6
+          },
+          "rotation": {
+            "x": -0.14,
+            "y": 0.32,
+            "z": -0.26
+          },
+          "relativeScale": 0.98,
+          "stemBase": {
+            "x": 2.2,
+            "y": 8,
+            "z": 0.2
+          },
+          "stemLengthFactor": 0.96
+        },
+        {
+          "index": 3,
+          "role": "mid_left",
+          "species": "tulip",
+          "position": {
+            "x": -50,
+            "y": 148,
+            "z": -6
+          },
+          "rotation": {
+            "x": -0.14,
+            "y": -0.32,
+            "z": 0.26
+          },
+          "relativeScale": 0.98,
+          "stemBase": {
+            "x": -2.2,
+            "y": 8,
+            "z": 0.2
+          },
+          "stemLengthFactor": 1
+        },
+        {
+          "index": 4,
+          "role": "accent",
+          "species": "tulip",
+          "position": {
+            "x": 24,
+            "y": 96,
+            "z": 38
+          },
+          "rotation": {
+            "x": 0.12,
+            "y": 0.06,
+            "z": -0.04
+          },
+          "relativeScale": 1,
+          "stemBase": {
+            "x": 1.2,
+            "y": 4,
+            "z": 1.8
+          },
+          "stemLengthFactor": 0.68
+        },
+        {
+          "index": 5,
+          "role": "rear_depth",
+          "species": "tulip",
+          "position": {
+            "x": 26,
+            "y": 168,
+            "z": -44
+          },
+          "rotation": {
+            "x": -0.24,
+            "y": 0.1,
+            "z": -0.06
+          },
+          "relativeScale": 0.98,
+          "stemBase": {
+            "x": 0.6,
+            "y": 10,
+            "z": -1.5
+          },
+          "stemLengthFactor": 1.06
+        }
+      ]
+    }
+  },
+  "activeLiveKit": {
+    "mode": "all"
+  }
+}

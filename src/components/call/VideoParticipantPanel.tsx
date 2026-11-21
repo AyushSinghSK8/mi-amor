@@ -4,8 +4,10 @@ import { useEffect, useRef, useState, memo } from "react";
 import { ParticipantInfo } from "./types";
 import { HandTrackingResult } from "@/lib/handTracking/types";
 import { HandFlowerState } from "@/lib/call/flowerSyncTypes";
+import { SharedBouquetState } from "@/lib/call/bouquetSyncTypes";
 import HandDebugOverlay from "./HandDebugOverlay";
 import PalmFlowerOverlay from "./PalmFlowerOverlay";
+import SharedBouquetOverlay from "./SharedBouquetOverlay";
 
 interface VideoParticipantPanelProps {
   participant: ParticipantInfo;
@@ -25,6 +27,9 @@ interface VideoParticipantPanelProps {
     Left: HandFlowerState;
     Right: HandFlowerState;
   } | null>;
+  sharedBouquetState?: SharedBouquetState | null;
+  sharedBouquetStateRef?: React.RefObject<SharedBouquetState | null>;
+  isBouquetHolder?: boolean;
 }
 
 function VideoParticipantPanelComponent({
@@ -39,6 +44,9 @@ function VideoParticipantPanelComponent({
   enablePrediction = true,
   handFlowerState,
   handFlowerStateRef,
+  sharedBouquetState,
+  sharedBouquetStateRef,
+  isBouquetHolder = false,
 }: VideoParticipantPanelProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const diagCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -491,10 +499,23 @@ function VideoParticipantPanelComponent({
           )}
 
         {/* ── 3D Floating Palm Flowers Layer (Phase 4 Milestone 2) ─────── */}
-        {(handFlowerState || handFlowerStateRef) && hasActiveVideoStream && (
-          <PalmFlowerOverlay
-            hands={handFlowerState}
-            handsRef={handFlowerStateRef}
+        {(handFlowerState || handFlowerStateRef) &&
+          hasActiveVideoStream &&
+          (!isBouquetHolder || !sharedBouquetState?.isHolding) && (
+            <PalmFlowerOverlay
+              hands={handFlowerState}
+              handsRef={handFlowerStateRef}
+              isMirrored={participant.isLocal}
+              videoRef={videoRef}
+            />
+          )}
+
+        {/* ── 3D Shared Bouquet Layer (Phase 4 Milestone 3C) ───────────── */}
+        {(sharedBouquetState || sharedBouquetStateRef) && hasActiveVideoStream && (
+          <SharedBouquetOverlay
+            bouquetState={sharedBouquetState}
+            bouquetStateRef={sharedBouquetStateRef}
+            isHolder={Boolean(isBouquetHolder)}
             isMirrored={participant.isLocal}
             videoRef={videoRef}
           />

@@ -6,7 +6,7 @@ import { TulipModel } from "./TulipModel";
 
 export function createFlowerModel(
   type: FlowerType,
-  options?: { isGardenScene?: boolean },
+  options?: { isGardenScene?: boolean; bloomScale?: number },
 ): FlowerModel {
   switch (type) {
     case "lily":

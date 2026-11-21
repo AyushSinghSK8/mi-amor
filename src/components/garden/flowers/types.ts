@@ -36,6 +36,11 @@ export interface FlowerModel {
   setViewport?(w: number, h: number, centerY?: number): void;
 
   /**
+   * Optional scale multiplier for flower-head bloom size (petals/disc), keeping stem length intact.
+   */
+  setBloomScale?(scale: number): void;
+
+  /**
    * Clean up WebGL resources (geometries, materials).
    */
   dispose(): void;

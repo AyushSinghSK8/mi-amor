@@ -30,6 +30,7 @@ class HandGestureStateMachine {
   public candidateGesture: HandGesture = "NONE";
   public candidateFrames = 0;
   public confirmedGesture: HandGesture = "NONE";
+  public previousConfirmedGesture: HandGesture = "NONE";
   public hasTriggeredForHold = false;
   public lastTriggerTimeByGesture: Record<string, number> = {
     OPEN_PALM: 0,
@@ -79,13 +80,26 @@ class HandGestureStateMachine {
     let justTriggered = false;
 
     // 1. Gesture Confirmation Gate
+    const requiredConfirmationFrames =
+      this.candidateGesture === "CLOSED_FIST" ? Math.max(4, this.confirmationFrames) : this.confirmationFrames;
+
     if (
       this.candidateGesture !== "NONE" &&
-      this.candidateFrames >= this.confirmationFrames
+      this.candidateFrames >= requiredConfirmationFrames
     ) {
       if (this.confirmedGesture !== this.candidateGesture) {
+        this.previousConfirmedGesture = this.confirmedGesture;
         this.confirmedGesture = this.candidateGesture;
-        this.hasTriggeredForHold = false;
+
+        // If re-entering CLOSED_FIST after holding it, only re-arm if genuine neutral or OPEN_PALM occurred
+        if (
+          this.candidateGesture === "CLOSED_FIST" &&
+          this.previousConfirmedGesture === "CLOSED_FIST"
+        ) {
+          // Keep hold lock active
+        } else {
+          this.hasTriggeredForHold = false;
+        }
       }
 
       const timeSinceSame =
@@ -106,8 +120,15 @@ class HandGestureStateMachine {
       this.candidateGesture === "NONE" &&
       this.candidateFrames >= this.releaseFrames
     ) {
-      // 2. Neutral Release Gate: Confirmed release to neutral resets hold trigger lock
+      // 2. Neutral Release Gate: Confirmed release to neutral
       this.confirmedGesture = "NONE";
+      // To re-arm CLOSED_FIST, require at least 8 frames of sustained neutral
+      // so momentary 1-4 frame landmark jitter dropouts do not re-arm while holding
+      if (this.candidateFrames >= 8) {
+        this.hasTriggeredForHold = false;
+      }
+    } else if (this.candidateGesture === "OPEN_PALM" && this.candidateFrames >= 2) {
+      // Returning to OPEN_PALM cleanly re-arms the fist trigger
       this.hasTriggeredForHold = false;
     }
 
@@ -153,6 +174,7 @@ class HandGestureStateMachine {
     this.candidateGesture = "NONE";
     this.candidateFrames = 0;
     this.confirmedGesture = "NONE";
+    this.previousConfirmedGesture = "NONE";
     this.hasTriggeredForHold = false;
     this.lastConfidence = 0;
   }

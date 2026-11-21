@@ -48,9 +48,11 @@ export class DaisyModel implements FlowerModel {
     zOffset: number;
     colorBias: number;
   }> = [];
+  private bloomScale = 1.0;
 
-  constructor(options?: { isGardenScene?: boolean }) {
+  constructor(options?: { isGardenScene?: boolean; bloomScale?: number }) {
     this.isGardenScene = options?.isGardenScene ?? true;
+    this.bloomScale = options?.bloomScale ?? 1.0;
     this.group = new THREE.Group();
 
     if (this.isGardenScene) {
@@ -121,6 +123,10 @@ export class DaisyModel implements FlowerModel {
 
   setBloomProgress(progress: number) {
     this.manualProgress = Math.max(0, Math.min(1, progress));
+  }
+
+  setBloomScale(scale: number) {
+    this.bloomScale = Math.max(0.1, scale);
   }
 
   setMaterialSizes(baseSize: number, glowSize: number) {
@@ -324,7 +330,7 @@ export class DaisyModel implements FlowerModel {
       const st = Math.sin(tau);
       const swayT = this.isGardenScene ? Math.sin(t * 0.8) * 0.02 : 0;
 
-      const headScale = (0.35 + 0.65 * rev) * (0.55 + 0.45 * e);
+      const headScale = (0.35 + 0.65 * rev) * (0.55 + 0.45 * e) * this.bloomScale;
       const discR = 30 * this.S * headScale;
 
       // 4A. Golden Central Disc (Phyllotaxis Florets)
@@ -354,8 +360,8 @@ export class DaisyModel implements FlowerModel {
 
       // 4B. Radiating Pure White Ray Petals (24 petals)
       const numPetals = 24;
-      const petalL = 110 * this.S * (0.4 + 0.6 * e) * (0.35 + 0.65 * rev);
-      const petalW = 17 * this.S * (0.5 + 0.5 * e) * (0.35 + 0.65 * rev);
+      const petalL = 110 * this.S * (0.4 + 0.6 * e) * (0.35 + 0.65 * rev) * this.bloomScale;
+      const petalW = 17 * this.S * (0.5 + 0.5 * e) * (0.35 + 0.65 * rev) * this.bloomScale;
 
       // Bud unfolds from steep upright (0.2 rad) to open flat/reflexed (1.45 rad)
       const petalAngle = lerp(0.25, 1.48, e);

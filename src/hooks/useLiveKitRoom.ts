@@ -67,15 +67,15 @@ export function useLiveKitRoom({
     onDataReceivedRef.current = onDataReceived;
   }, [onDataReceived]);
 
-  const [localParticipant, setLocalParticipant] = useState<ParticipantInfo>({
-    id: "local-user",
+  const [localParticipant, setLocalParticipant] = useState<ParticipantInfo>(() => ({
+    id: `user_${Math.random().toString(36).substring(2, 9)}`,
     name: participantName,
     isLocal: true,
     stream: null,
     hasAudio: true,
     hasVideo: true,
     connectionStatus: "connecting",
-  });
+  }));
 
   const [remoteParticipant, setRemoteParticipant] = useState<ParticipantInfo>({
     id: "remote-partner",
@@ -134,6 +134,8 @@ export function useLiveKitRoom({
       localStreamRef.current = stream;
       setLocalParticipant((prev) => ({
         ...prev,
+        id: room.localParticipant.identity || prev.id,
+        name: room.localParticipant.name || prev.name,
         stream,
         hasAudio: !room.localParticipant.isMicrophoneEnabled ? false : true,
         hasVideo: !room.localParticipant.isCameraEnabled ? false : true,
@@ -339,6 +341,15 @@ export function useLiveKitRoom({
       console.log("[LiveKit] Connecting to WebRTC room:", tokenData.url);
       await room.connect(tokenData.url, tokenData.token);
       console.log("[LiveKit] Room connected. Connection state:", room.state);
+
+      const localId = room.localParticipant.identity || tokenData.identity || `user_${Math.random().toString(36).substring(2, 9)}`;
+      const localName = room.localParticipant.name || participantName;
+      setLocalParticipant((prev) => ({
+        ...prev,
+        id: localId,
+        name: localName,
+        connectionStatus: "connected",
+      }));
 
       // 4. Publish local audio and video tracks
       console.log("[LiveKit] Enabling camera and microphone...");

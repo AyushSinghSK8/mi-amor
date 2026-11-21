@@ -6,6 +6,8 @@ interface CallControlsProps {
   isAudioMuted: boolean;
   isVideoOff: boolean;
   layout: CallLayout;
+  showGestureMonitor?: boolean;
+  onToggleGestureMonitor?: () => void;
   onToggleAudio: () => void;
   onToggleVideo: () => void;
   onToggleLayout: () => void;
@@ -19,6 +21,8 @@ export default function CallControls({
   isAudioMuted,
   isVideoOff,
   layout,
+  showGestureMonitor = false,
+  onToggleGestureMonitor,
   onToggleAudio,
   onToggleVideo,
   onToggleLayout,
@@ -186,6 +190,56 @@ export default function CallControls({
           </svg>
         )}
       </button>
+
+      {/* ── Gesture Monitor Toggle ────────────────────────────────────── */}
+      {onToggleGestureMonitor && (
+        <button
+          onClick={onToggleGestureMonitor}
+          aria-label={showGestureMonitor ? "Hide Gesture Monitor" : "Show Gesture Monitor"}
+          title={
+            showGestureMonitor
+              ? "Gesture Monitor: Visible (Click to hide)"
+              : "Gesture Monitor: Hidden (Click to show)"
+          }
+          className={`flex items-center gap-1 sm:gap-1.5 rounded-full px-2 sm:px-3 h-8 sm:h-11 transition-all duration-300 shrink-0 cursor-pointer ${
+            showGestureMonitor
+              ? "bg-[rgba(253,203,110,0.22)] text-[var(--accent-gold)] border border-[rgba(253,203,110,0.45)] shadow-[0_0_12px_rgba(253,203,110,0.25)]"
+              : "bg-[rgba(255,255,255,0.08)] text-[var(--text-muted)] hover:bg-[rgba(255,255,255,0.15)] hover:text-[var(--text-primary)] border border-[rgba(255,255,255,0.1)]"
+          }`}
+        >
+          <svg
+            xmlns="http://www.w3.org/2000/svg"
+            className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <path d="M18 11V6a2 2 0 0 0-2-2v0a2 2 0 0 0-2 2v0" />
+            <path d="M14 10V4a2 2 0 0 0-2-2v0a2 2 0 0 0-2 2v2" />
+            <path d="M10 10.5V6a2 2 0 0 0-2-2v0a2 2 0 0 0-2 2v8" />
+            <path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15" />
+          </svg>
+          <span className="text-[10px] sm:text-xs font-medium tracking-wide hidden lg:inline">
+            Gesture Monitor
+          </span>
+          <span className="text-[9px] sm:text-[11px] font-medium tracking-wide hidden sm:inline lg:hidden">
+            Gestures
+          </span>
+          <span className="sm:hidden text-[9px] font-medium tracking-wider">
+            Monitor
+          </span>
+          <span
+            className={`inline-block h-1.5 w-1.5 rounded-full ml-0.5 ${
+              showGestureMonitor
+                ? "bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.8)]"
+                : "bg-neutral-500"
+            }`}
+          />
+        </button>
+      )}
 
       {/* ── Feature Architecture Info ─────────────────────────────────── */}
       {onOpenInfo && (

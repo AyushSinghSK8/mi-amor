@@ -324,11 +324,25 @@ function PalmFlowerOverlayComponent({
             if (spanDelta > 0.005) {
               slot.smoothedSpan += (targetSpan - slot.smoothedSpan) * (1.0 - Math.exp(-dt * 3.5));
             }
-            const handSpanPx = slot.smoothedSpan * scaleY;
+
+            // Participant video panel is the reference for flower sizing (NOT unconstrained height)
+            const aspect = currentW / Math.max(1, currentH);
+            let panelRefDim = Math.min(currentW, currentH);
+            if (aspect >= 1.4) {
+              panelRefDim = Math.min(currentW * 0.70, Math.max(currentH, currentH * 0.60 + currentW * 0.25));
+            }
+            const DESKTOP_REF_PANEL_DIM = 600;
+            const panelScaleFactor = Math.min(1.15, Math.max(0.18, panelRefDim / DESKTOP_REF_PANEL_DIM));
+
+            // Hand span ratio around standard hand span (0.22)
+            const NOMINAL_HAND_SPAN = 0.22;
+            const currentNormalizedSpan = slot.smoothedSpan > 0 ? slot.smoothedSpan : NOMINAL_HAND_SPAN;
+            const handSpanRatio = currentNormalizedSpan / NOMINAL_HAND_SPAN;
+            const spanFactor = Math.max(0.75, Math.min(1.30, handSpanRatio));
 
             // Stem base hovers gracefully above the anatomical palm dish along palmar normal vector
             const normal = handData.anchor.normal || { x: 0, y: -1, z: 0 };
-            const hoverDistancePx = Math.max(16, Math.min(32, handSpanPx * 0.20));
+            const hoverDistancePx = Math.max(10, Math.min(32, 22 * panelScaleFactor * spanFactor));
 
             // Three.js coordinates: +X is right (mirrored if mirrored video), +Y is UP (-normal.y is positive)
             const normalXInScreen = mirrored ? -normal.x : normal.x;
@@ -347,12 +361,13 @@ function PalmFlowerOverlayComponent({
             }
 
             // Jitter Deadzone & Velocity-Adaptive Filtering:
-            // When hand is held still, small landmark jitter (< 2.0px) is completely ignored!
+            // When hand is held still, small landmark jitter is completely ignored!
             const dx = rawTargetThreeX - slot.lastFilteredTarget.x;
             const dy = rawTargetThreeY - slot.lastFilteredTarget.y;
             const dist = Math.hypot(dx, dy);
+            const jitterDeadzone = Math.max(0.6, 1.8 * panelScaleFactor);
 
-            if (dist > 1.8) {
+            if (dist > jitterDeadzone) {
               slot.lastFilteredTarget.x = rawTargetThreeX;
               slot.lastFilteredTarget.y = rawTargetThreeY;
             }
@@ -363,10 +378,8 @@ function PalmFlowerOverlayComponent({
             slot.currentPos.x += (slot.lastFilteredTarget.x - slot.currentPos.x) * posAlpha;
             slot.currentPos.y += (slot.lastFilteredTarget.y - slot.currentPos.y) * posAlpha;
 
-            // Model scaling
-            const refSpanPx = 110;
-            const spanFactor = Math.max(0.5, Math.min(1.4, handSpanPx / refSpanPx));
-            const baseVisualScale = 0.44 * spanFactor * slot.currentScale;
+            // Model scaling normalized relative to participant video panel
+            const baseVisualScale = 0.44 * panelScaleFactor * spanFactor * slot.currentScale;
             slot.anchorGroup.scale.setScalar(baseVisualScale);
 
             // Subtle vertical floating bob: gentle weightless hover (+-3px)

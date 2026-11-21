@@ -12,9 +12,33 @@ import {
   HandFlowerState,
   PalmAnchor,
   FlowerSyncMessage,
+  FLOWER_SYNC_TOPIC,
   encodeFlowerSyncMessage,
   decodeFlowerSyncMessage,
 } from "@/lib/call/flowerSyncTypes";
+import {
+  SharedBouquetState,
+  BouquetSyncMessage,
+  BOUQUET_SYNC_TOPIC,
+  SharedBouquetManager,
+  encodeBouquetSyncMessage,
+  decodeBouquetSyncMessage,
+  TwoHandAnchor,
+} from "@/lib/call/bouquetSyncTypes";
+import {
+  getStoredLiveKitActivation,
+  setStoredLiveKitActivation,
+  getStoredBouquetCatalog,
+  setStoredBouquetCatalog,
+  deserializeCatalog,
+  registerCustomCompositions,
+  ACTIVE_BOUQUET_COMPOSITIONS,
+  BOUQUET_COMPOSITIONS,
+  serializeComposition,
+  serializeCatalog,
+  LIVEKIT_ACTIVATION_STORAGE_KEY,
+  BOUQUET_CATALOG_STORAGE_KEY,
+} from "@/components/garden/flowers/bouquetCompositions";
 import VideoParticipantPanel from "./VideoParticipantPanel";
 import CallControls from "./CallControls";
 import ArchitectureModal from "./ArchitectureModal";
@@ -27,6 +51,15 @@ const FLOWER_EMOJIS: Record<FlowerType, string> = {
   rose: "🌹",
   daisy: "🌼",
   tulip: "🌷",
+};
+
+const INITIAL_BOUQUET_STATE: SharedBouquetState = {
+  contributions: [],
+  holderId: null,
+  holderAnchor: null,
+  isHolding: false,
+  version: 0,
+  lastUpdated: 0,
 };
 
 interface VideoCallRoomProps {
@@ -70,11 +103,7 @@ export default function VideoCallRoom({
 
   // ── Flower Synchronization Refs & States (Phase 4 Milestone 2) ──
   const localSeqRef = useRef<number>(0);
-  const remoteLastSeqRef = useRef<{ Left: number; Right: number; state: number }>({
-    Left: 0,
-    Right: 0,
-    state: 0,
-  });
+  const remoteLastSeqRef = useRef<Record<string, number>>({});
   const lastMoveSendTimeRef = useRef<{ Left: number; Right: number }>({ Left: 0, Right: 0 });
   const lastMovePosRef = useRef<{
     Left?: { x: number; y: number };
@@ -135,38 +164,267 @@ export default function VideoCallRoom({
     },
   });
 
+  const localParticipantIdRef = useRef<string>("local-user");
   const publishDataRef = useRef<
     (data: Uint8Array, options?: { reliable?: boolean; topic?: string }) => Promise<void>
-  >(async () => {});
+  >(async () => { });
+
+  const handleTriggerActionRef = useRef<
+    (
+      type: "summon" | "cycle" | "offer",
+      message: string,
+      flower: FlowerType,
+      hand?: "Left" | "Right",
+    ) => void
+  >(() => { });
+
+  // ── Shared Bouquet Synchronization (Phase 4 Milestone 3) ──
+  const bouquetManagerRef = useRef<SharedBouquetManager>(
+    new SharedBouquetManager("local-user", "You"),
+  );
+  const [sharedBouquetState, setSharedBouquetState] =
+    useState<SharedBouquetState>(INITIAL_BOUQUET_STATE);
+  const sharedBouquetStateRef = useRef<SharedBouquetState>(sharedBouquetState);
+  const lastBouquetMoveTimeRef = useRef<number>(0);
+  const consecutiveNoHandsFramesRef = useRef<number>(0);
+
+  useEffect(() => {
+    sharedBouquetStateRef.current = sharedBouquetState;
+  }, [sharedBouquetState]);
 
   const sendFlowerSync = useCallback(
     (msg: FlowerSyncMessage, options?: { reliable?: boolean }) => {
-      void publishDataRef.current(encodeFlowerSyncMessage(msg), options);
+      void publishDataRef.current(encodeFlowerSyncMessage(msg), {
+        reliable: options?.reliable ?? true,
+        topic: FLOWER_SYNC_TOPIC,
+      });
     },
     [],
   );
 
+  const sendBouquetSync = useCallback(
+    (msg: BouquetSyncMessage, options?: { reliable?: boolean }) => {
+      void publishDataRef.current(encodeBouquetSyncMessage(msg), {
+        reliable: options?.reliable ?? true,
+        topic: BOUQUET_SYNC_TOPIC,
+      });
+    },
+    [],
+  );
+
+  // Initialize Shared Bouquet State with Active LiveKit Activation Settings and hydrate from server
+  useEffect(() => {
+    let isMounted = true;
+
+    // 1. Synchronously initialize from localStorage if available on this origin
+    const storedCat = getStoredBouquetCatalog();
+    if (storedCat) {
+      const deserialized = deserializeCatalog(storedCat);
+      registerCustomCompositions(deserialized);
+    }
+
+    let activation = getStoredLiveKitActivation();
+    const isSingle = activation.mode === "single";
+    let activeId = isSingle ? (activation.selectedId || "lily_rose") : undefined;
+    let customComp = activeId ? (ACTIVE_BOUQUET_COMPOSITIONS[activeId] || BOUQUET_COMPOSITIONS[activeId]) : undefined;
+    let serializedComp = isSingle && customComp ? serializeComposition(customComp) : undefined;
+    let serializedCatalog = serializeCatalog(ACTIVE_BOUQUET_COMPOSITIONS).compositions;
+
+    bouquetManagerRef.current.setCompositionActivation(
+      activation.mode,
+      activeId,
+      serializedComp,
+      activation.mode === "all" ? serializedCatalog : undefined
+    );
+    let updatedState = bouquetManagerRef.current.getState();
+    sharedBouquetStateRef.current = updatedState;
+    setSharedBouquetState(updatedState);
+
+    // 2. Asynchronously fetch the authoritative server catalog (vital for Cloudflare tunnels & cross-origin clients)
+    async function hydrateCatalogFromServer() {
+      try {
+        const localTimestamp = storedCat?.lastModified ? new Date(storedCat.lastModified).getTime() : 0;
+        const res = await fetch("/api/bouquet-compositions", { cache: "no-store" });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!data?.catalog?.compositions || !isMounted) return;
+
+        const serverCatalog = data.catalog;
+        const apiTimestamp = serverCatalog.lastModified ? new Date(serverCatalog.lastModified).getTime() : 0;
+
+        // Apply if local data is missing or server catalog is newer/equal
+        if (!storedCat || apiTimestamp >= localTimestamp) {
+          const deserializedServer = deserializeCatalog(serverCatalog);
+          registerCustomCompositions(deserializedServer);
+          setStoredBouquetCatalog(serverCatalog);
+
+          if (data.activeLiveKit?.mode === "single" && data.activeLiveKit?.selectedId) {
+            activation = {
+              mode: "single",
+              selectedId: data.activeLiveKit.selectedId,
+              lastActivated: data.activeLiveKit.lastActivated || new Date().toISOString(),
+            };
+            setStoredLiveKitActivation(activation);
+          } else if (data.activeLiveKit?.mode === "all") {
+            activation = {
+              mode: "all",
+              lastActivated: data.activeLiveKit.lastActivated || new Date().toISOString(),
+            };
+            setStoredLiveKitActivation(activation);
+          } else {
+            activation = getStoredLiveKitActivation();
+          }
+
+          const isHydratedSingle = activation.mode === "single";
+          activeId = isHydratedSingle ? (activation.selectedId || "lily_rose") : undefined;
+          customComp = activeId ? (ACTIVE_BOUQUET_COMPOSITIONS[activeId] || BOUQUET_COMPOSITIONS[activeId]) : undefined;
+          serializedComp = isHydratedSingle && customComp ? serializeComposition(customComp) : undefined;
+          serializedCatalog = serializeCatalog(ACTIVE_BOUQUET_COMPOSITIONS).compositions;
+
+          const activationMsg = bouquetManagerRef.current.setCompositionActivation(
+            activation.mode,
+            activeId,
+            serializedComp,
+            activation.mode === "all" ? serializedCatalog : undefined
+          );
+          updatedState = bouquetManagerRef.current.getState();
+          sharedBouquetStateRef.current = updatedState;
+          setSharedBouquetState(updatedState);
+
+          // Broadcast hydrated composition to peers
+          sendBouquetSync(activationMsg, { reliable: true });
+        }
+      } catch (err) {
+        console.warn("VideoCallRoom: Catalog hydration from server bypassed:", err);
+      }
+    }
+
+    void hydrateCatalogFromServer();
+
+    return () => {
+      isMounted = false;
+    };
+  }, [sendBouquetSync]);
+
+  // Cross-tab live synchronization: listen for bouquet activation/catalog changes in editor
+  useEffect(() => {
+    const handleStorageChange = (e: StorageEvent) => {
+      if (
+        e.key === LIVEKIT_ACTIVATION_STORAGE_KEY ||
+        e.key === BOUQUET_CATALOG_STORAGE_KEY ||
+        e.key === "mi_amor_bouquet_editor_catalog_v1"
+      ) {
+        const storedCat = getStoredBouquetCatalog();
+        if (storedCat) {
+          const deserialized = deserializeCatalog(storedCat);
+          registerCustomCompositions(deserialized);
+        }
+
+        const activation = getStoredLiveKitActivation();
+        const isStorageSingle = activation.mode === "single";
+        const activeId = isStorageSingle ? (activation.selectedId || "lily_rose") : undefined;
+        const customComp = activeId ? (ACTIVE_BOUQUET_COMPOSITIONS[activeId] || BOUQUET_COMPOSITIONS[activeId]) : undefined;
+        const serializedComp = isStorageSingle && customComp ? serializeComposition(customComp) : undefined;
+        const serializedCatalog = serializeCatalog(ACTIVE_BOUQUET_COMPOSITIONS).compositions;
+
+        const activationMsg = bouquetManagerRef.current.setCompositionActivation(
+          activation.mode,
+          activeId,
+          serializedComp,
+          activation.mode === "all" ? serializedCatalog : undefined
+        );
+        const updatedState = bouquetManagerRef.current.getState();
+        sharedBouquetStateRef.current = updatedState;
+        setSharedBouquetState(updatedState);
+
+        sendBouquetSync(activationMsg, { reliable: true });
+
+        const activeTitle = customComp?.title || activeId;
+        const modeLabel = activation.mode === "all" ? "All 10 Collections" : activeTitle;
+        handleTriggerActionRef.current(
+          "cycle",
+          `LiveKit Bouquet: ${modeLabel} activated 💐`,
+          customComp?.primarySpecies || "rose"
+        );
+      }
+    };
+
+    window.addEventListener("storage", handleStorageChange);
+    return () => window.removeEventListener("storage", handleStorageChange);
+  }, [sendBouquetSync]);
+
   const handleRemoteDataReceived = useCallback(
-    (payload: Uint8Array) => {
+    (payload: Uint8Array, senderIdentity?: string) => {
+      // 1. Check for Shared Bouquet Synchronization Message (Phase 4 Milestone 3)
+      const bouquetMsg = decodeBouquetSyncMessage(payload);
+      if (bouquetMsg) {
+        const result = bouquetManagerRef.current.processIncomingMessage(bouquetMsg);
+        if (result.stateChanged) {
+          const newState = bouquetManagerRef.current.getState();
+          sharedBouquetStateRef.current = newState;
+          setSharedBouquetState(newState);
+
+          if (bouquetMsg.type === "BOUQUET_COMPOSITION_SET") {
+            const compTitle =
+              bouquetMsg.compositionId && BOUQUET_COMPOSITIONS[bouquetMsg.compositionId]
+                ? BOUQUET_COMPOSITIONS[bouquetMsg.compositionId].title
+                : bouquetMsg.compositionMode === "all"
+                ? "All 10 Collections"
+                : "Custom Composition";
+            handleTriggerActionRef.current(
+              "cycle",
+              `LiveKit Bouquet: ${compTitle} activated 💐`,
+              newState.primaryFlower || "rose"
+            );
+          }
+        }
+        if (result.requiresStateSyncReply) {
+          const reply = bouquetManagerRef.current.createStateSyncMessage();
+          sendBouquetSync(reply, { reliable: true });
+        }
+        if (result.newContribution) {
+          // Immediately dismiss remote participant's individual palm flowers so only the bouquet appears
+          remoteHandFlowerRef.current.Left.isSummoned = false;
+          remoteHandFlowerRef.current.Right.isSummoned = false;
+          remoteHandFlowerRef.current.Left.anchor = null;
+          remoteHandFlowerRef.current.Right.anchor = null;
+          setRemoteHandSelections((prev) => ({
+            Left: { ...prev.Left, isSummoned: false, anchor: null },
+            Right: { ...prev.Right, isSummoned: false, anchor: null },
+          }));
+
+          handleTriggerActionRef.current(
+            "offer",
+            `${result.newContribution.contributorName} added ${result.newContribution.flower.toUpperCase()} to Bouquet 💐`,
+            result.newContribution.flower,
+          );
+        }
+        return;
+      }
+
+      // 2. Individual Flower Sync Message (Phase 4 Milestone 2)
       const msg = decodeFlowerSyncMessage(payload);
       if (!msg) return;
 
       // Ignore self-echoed messages
-      if (msg.senderId === "local-user") return;
+      const myId = localParticipantIdRef.current;
+      if (myId && (msg.senderId === myId || senderIdentity === myId)) return;
 
       const hand = msg.hand;
-      const lastSeq = remoteLastSeqRef.current[hand || "state"] || 0;
-      if (msg.seq <= lastSeq) {
+      const peerId = msg.senderId || senderIdentity || "remote";
+      const seqKey = `${peerId}:${hand || "state"}`;
+      const lastSeq = remoteLastSeqRef.current[seqKey] || 0;
+      if (msg.seq <= lastSeq && msg.type !== "STATE_REQ") {
         return;
       }
-      remoteLastSeqRef.current[hand || "state"] = msg.seq;
+      remoteLastSeqRef.current[seqKey] = msg.seq;
 
       if (msg.type === "STATE_REQ") {
         // Partner joined/reconnected: send our current summoned flowers state
         sendFlowerSync(
           {
             type: "STATE_SYNC",
-            senderId: "local-user",
+            senderId: myId || "local-user",
             timestamp: Date.now(),
             seq: ++localSeqRef.current,
             snapshot: {
@@ -209,6 +467,16 @@ export default function VideoCallRoom({
 
       if (!hand) return;
 
+      // If the sender is actively holding a shared bouquet, suppress individual palm flowers
+      const isSenderHoldingBouquet =
+        sharedBouquetStateRef.current.holderId === (msg.senderId || senderIdentity) &&
+        sharedBouquetStateRef.current.isHolding &&
+        sharedBouquetStateRef.current.contributions.length > 0;
+
+      if (isSenderHoldingBouquet && (msg.type === "SUMMON" || msg.type === "MOVE")) {
+        return;
+      }
+
       if (msg.type === "SUMMON") {
         remoteHandFlowerRef.current[hand] = {
           ...remoteHandFlowerRef.current[hand],
@@ -237,7 +505,7 @@ export default function VideoCallRoom({
         remoteHandFlowerRef.current[hand].isDetected = true;
       }
     },
-    [sendFlowerSync],
+    [sendBouquetSync, sendFlowerSync],
   );
 
   const {
@@ -266,7 +534,17 @@ export default function VideoCallRoom({
     publishDataRef.current = publishData;
   }, [publishData]);
 
-  // Recover or reset remote flowers on connection state change
+  // Synchronize client identity with LiveKit room identity
+  useEffect(() => {
+    if (localParticipant.id) {
+      localParticipantIdRef.current = localParticipant.id;
+      if (localParticipant.id !== bouquetManagerRef.current.getClientId()) {
+        bouquetManagerRef.current.setClientId(localParticipant.id, localParticipant.name || "You");
+      }
+    }
+  }, [localParticipant.id, localParticipant.name]);
+
+  // Recover or reset remote flowers & bouquet on connection state change
   useEffect(() => {
     if (remoteParticipant.connectionStatus === "connected") {
       sendFlowerSync(
@@ -278,21 +556,50 @@ export default function VideoCallRoom({
         },
         { reliable: true },
       );
+      sendBouquetSync(bouquetManagerRef.current.createStateRequest(), { reliable: true });
+
+      // If local state has custom composition settings, also announce them to peer
+      const curState = bouquetManagerRef.current.getState();
+      if (curState.activeCompositionMode === "single" || curState.customComposition || curState.customCatalog) {
+        sendBouquetSync(bouquetManagerRef.current.createStateSyncMessage(), { reliable: true });
+      }
     } else {
       remoteHandFlowerRef.current = {
         Left: { flower: "lily", isSummoned: false, isDetected: false, anchor: null },
         Right: { flower: "lily", isSummoned: false, isDetected: false, anchor: null },
       };
       setRemoteHandSelections({ ...remoteHandFlowerRef.current });
-      remoteLastSeqRef.current = { Left: 0, Right: 0, state: 0 };
+      remoteLastSeqRef.current = {};
+      if (remoteParticipant.id) {
+        const changed = bouquetManagerRef.current.handleRemoteDisconnect(remoteParticipant.id);
+        if (changed) {
+          const newState = bouquetManagerRef.current.getState();
+          sharedBouquetStateRef.current = newState;
+          setSharedBouquetState(newState);
+        }
+      }
     }
-  }, [remoteParticipant.connectionStatus, localParticipant.id, sendFlowerSync]);
+  }, [remoteParticipant.connectionStatus, remoteParticipant.id, localParticipant.id, sendBouquetSync, sendFlowerSync]);
 
   const { layout, toggleLayout, isAutoDetected } = useCallLayout();
   const [isInfoModalOpen, setIsInfoModalOpen] = useState<boolean>(initialModalOpen);
   const [isInviteCopied, setIsInviteCopied] = useState<boolean>(false);
   const [localVideoEl, setLocalVideoEl] = useState<HTMLVideoElement | null>(null);
   const [isDebugActive, setIsDebugActive] = useState<boolean>(false);
+
+  // ── User-Controlled Gesture Monitor Panel Visibility ──
+  // Default: OFF on mobile (< 768px or portrait), ON on desktop (>= 768px)
+  // Derived state pattern: defaults to layout === "desktop" until user explicitly toggles it
+  const [userGestureMonitorOverride, setUserGestureMonitorOverride] = useState<boolean | null>(null);
+  const showGestureMonitor =
+    userGestureMonitorOverride !== null ? userGestureMonitorOverride : layout === "desktop";
+
+  const toggleGestureMonitor = useCallback(() => {
+    setUserGestureMonitorOverride((prev) => {
+      const current = prev !== null ? prev : layout === "desktop";
+      return !current;
+    });
+  }, [layout]);
 
   const isWebcamLive = Boolean(localParticipant.stream) && !isVideoOff;
   const isMediaLoading = connectionStatus === "connecting" && !localParticipant.stream;
@@ -356,12 +663,20 @@ export default function VideoCallRoom({
         setLastAction(null);
       }, 3000);
     },
-    []
+    [],
   );
+  useEffect(() => {
+    handleTriggerActionRef.current = handleTriggerAction;
+  }, [handleTriggerAction]);
 
   const cycleHandFlower = useCallback(
     (side: "Left" | "Right") => {
-      lastCycleTimeRef.current[side] = Date.now();
+      const now = Date.now();
+      // Debounce: prevent rapid accidental switching (minimum 1000ms cooldown per hand)
+      if (now - lastCycleTimeRef.current[side] < 1000) {
+        return;
+      }
+      lastCycleTimeRef.current[side] = now;
       const prevFlower = handSelectionsRef.current[side].flower;
       const nextIdx = (FLOWER_ORDER.indexOf(prevFlower) + 1) % FLOWER_ORDER.length;
       const nextFlower = FLOWER_ORDER[nextIdx];
@@ -426,13 +741,13 @@ export default function VideoCallRoom({
         let side: "Left" | "Right" =
           hand.stabilizedHandedness || hand.handedness || (i === 0 ? "Right" : "Left");
 
-        // Spatial disambiguation fallback if both hands report identical handedness
-        if (
-          result.hands.length === 2 &&
-          result.hands[0].stabilizedHandedness === result.hands[1].stabilizedHandedness
-        ) {
+        // Spatial disambiguation: In unmirrored camera coordinates,
+        // the hand with smaller x is the subject's Right hand, larger x is Left hand.
+        if (result.hands.length === 2) {
           const otherHand = result.hands[1 - i];
-          side = hand.landmarks[0].x < otherHand.landmarks[0].x ? "Right" : "Left";
+          const myX = hand.landmarks[0]?.x ?? 0.5;
+          const otherX = otherHand.landmarks[0]?.x ?? 0.5;
+          side = myX <= otherX ? "Right" : "Left";
         }
 
         const validator =
@@ -475,7 +790,7 @@ export default function VideoCallRoom({
         rightPalmValidatorRef.current.reset();
       }
 
-      // Two-Hand Offering Gesture Detection
+      // Two-Hand Offering Gesture Detection & Shared Bouquet Contribution
       const thStatus = twoHandDetectorRef.current.process(result);
       if (thStatus.isProximityDetected !== prevOfferingRef.current) {
         prevOfferingRef.current = thStatus.isProximityDetected;
@@ -483,13 +798,115 @@ export default function VideoCallRoom({
       }
 
       if (thStatus.justTriggered) {
-        const rightFlower = handSelectionsRef.current.Right.flower;
-        const leftFlower = handSelectionsRef.current.Left.flower;
-        const offerMsg =
-          leftFlower === rightFlower
-            ? `Offered ${rightFlower.toUpperCase()} to Bouquet 💐`
-            : `Offered ${rightFlower.toUpperCase()} & ${leftFlower.toUpperCase()} to Bouquet 💐`;
-        handleTriggerAction("offer", offerMsg, rightFlower);
+        // Both Left and Right hand selections dynamically define the bouquet composition
+        const rightFlower: FlowerType = handSelectionsRef.current.Right.flower;
+        const leftFlower: FlowerType = handSelectionsRef.current.Left.flower;
+
+        const anchor: TwoHandAnchor = thStatus.anchorPoint
+          ? {
+            x: thStatus.anchorPoint.x,
+            y: thStatus.anchorPoint.y,
+            z: thStatus.anchorPoint.z,
+            span: thStatus.distance ? thStatus.distance.palmDist : 0.22,
+          }
+          : { x: 0.5, y: 0.6, span: 0.22 };
+
+        const { message } = bouquetManagerRef.current.contribute(
+          rightFlower,
+          anchor,
+          Date.now(),
+          leftFlower,
+        );
+        const newState = bouquetManagerRef.current.getState();
+        sharedBouquetStateRef.current = newState;
+        setSharedBouquetState(newState);
+
+        sendBouquetSync(message, { reliable: true });
+
+        // Immediately dismiss both individual palm flowers so only the bouquet appears
+        leftPalmValidatorRef.current.reset();
+        rightPalmValidatorRef.current.reset();
+        isLeftSummoned = false;
+        isRightSummoned = false;
+        localHandFlowerRef.current.Left.isSummoned = false;
+        localHandFlowerRef.current.Right.isSummoned = false;
+        localHandFlowerRef.current.Left.anchor = null;
+        localHandFlowerRef.current.Right.anchor = null;
+        setHandSelections((prev) => ({
+          Left: { ...prev.Left, isSummoned: false, anchor: null },
+          Right: { ...prev.Right, isSummoned: false, anchor: null },
+        }));
+
+        sendFlowerSync(
+          {
+            type: "DISMISS",
+            senderId: localParticipant.id,
+            hand: "Left",
+            timestamp: Date.now(),
+            seq: ++localSeqRef.current,
+          },
+          { reliable: true },
+        );
+        sendFlowerSync(
+          {
+            type: "DISMISS",
+            senderId: localParticipant.id,
+            hand: "Right",
+            timestamp: Date.now(),
+            seq: ++localSeqRef.current,
+          },
+          { reliable: true },
+        );
+
+        const flowerLabel = rightFlower === leftFlower
+          ? rightFlower.toUpperCase()
+          : `${rightFlower.toUpperCase()} & ${leftFlower.toUpperCase()}`;
+        handleTriggerAction(
+          "offer",
+          `Offered ${flowerLabel} to Bouquet 💐`,
+          rightFlower,
+        );
+      }
+
+      // Holding lifecycle & continuous hand movement synchronization
+      if (thStatus.isProximityDetected) {
+        consecutiveNoHandsFramesRef.current = 0;
+
+        if (thStatus.anchorPoint && bouquetManagerRef.current.isLocalHolder()) {
+          const nowMoveTs = Date.now();
+          if (nowMoveTs - lastBouquetMoveTimeRef.current >= 50) {
+            lastBouquetMoveTimeRef.current = nowMoveTs;
+            const moveAnchor: TwoHandAnchor = {
+              x: thStatus.anchorPoint.x,
+              y: thStatus.anchorPoint.y,
+              z: thStatus.anchorPoint.z,
+              span: thStatus.distance ? thStatus.distance.palmDist : 0.22,
+            };
+            const moveMsg = bouquetManagerRef.current.setHolderAnchor(moveAnchor, true, nowMoveTs);
+            if (moveMsg) {
+              const newState = bouquetManagerRef.current.getState();
+              sharedBouquetStateRef.current = newState;
+              setSharedBouquetState(newState);
+              sendBouquetSync(moveMsg, { reliable: false });
+            }
+          }
+        }
+      } else {
+        // Hands separated or left view: apply release hysteresis (24 frames ~800ms to tolerate mobile tracking jitter)
+        consecutiveNoHandsFramesRef.current++;
+        if (
+          consecutiveNoHandsFramesRef.current >= 24 &&
+          bouquetManagerRef.current.isLocalHolder() &&
+          sharedBouquetStateRef.current.isHolding
+        ) {
+          const releaseMsg = bouquetManagerRef.current.setHolderHolding(false);
+          if (releaseMsg) {
+            const newState = bouquetManagerRef.current.getState();
+            sharedBouquetStateRef.current = newState;
+            setSharedBouquetState(newState);
+            sendBouquetSync(releaseMsg, { reliable: false });
+          }
+        }
       }
 
       // Throttled real-time telemetry update for measurable development HUD (~10fps)
@@ -503,22 +920,33 @@ export default function VideoCallRoom({
         setTwoHandTelemetry(result.hands && result.hands.length >= 2 ? thStatus : null);
       }
 
+      // If actively holding the bouquet, suppress individual palm flowers completely
+      const isActivelyHoldingBouquet =
+        Boolean(bouquetManagerRef.current.isLocalHolder() && sharedBouquetStateRef.current.isHolding);
+      if (isActivelyHoldingBouquet) {
+        isLeftSummoned = false;
+        isRightSummoned = false;
+        leftPalmValidatorRef.current.reset();
+        rightPalmValidatorRef.current.reset();
+      }
+
       // Update local hand flower ref for zero-latency 60fps overlay rendering
       localHandFlowerRef.current.Left.isDetected = isLeftDetected;
       localHandFlowerRef.current.Left.isSummoned = isLeftSummoned;
-      localHandFlowerRef.current.Left.anchor = isLeftDetected ? leftAnchor : null;
+      localHandFlowerRef.current.Left.anchor = isLeftDetected && isLeftSummoned ? leftAnchor : null;
       localHandFlowerRef.current.Right.isDetected = isRightDetected;
       localHandFlowerRef.current.Right.isSummoned = isRightSummoned;
-      localHandFlowerRef.current.Right.anchor = isRightDetected ? rightAnchor : null;
+      localHandFlowerRef.current.Right.anchor = isRightDetected && isRightSummoned ? rightAnchor : null;
 
       // Check summon transitions for toast notifications & DataChannel broadcasts
+      const curLeftFlower = localHandFlowerRef.current.Left.flower;
       if (isLeftSummoned && !prevLeft.isSummoned) {
         const justCycled = Date.now() - lastCycleTimeRef.current.Left < 2000;
         if (!justCycled) {
           handleTriggerAction(
             "summon",
-            `Left Hand: Summoned ${prevLeft.flower.toUpperCase()} ✨`,
-            prevLeft.flower,
+            `Left Hand: Summoned ${curLeftFlower.toUpperCase()} ✨`,
+            curLeftFlower,
             "Left",
           );
         }
@@ -527,7 +955,7 @@ export default function VideoCallRoom({
             type: "SUMMON",
             senderId: localParticipant.id,
             hand: "Left",
-            flower: prevLeft.flower,
+            flower: curLeftFlower,
             isSummoned: true,
             anchor: leftAnchor || undefined,
             timestamp: Date.now(),
@@ -548,13 +976,14 @@ export default function VideoCallRoom({
         );
       }
 
+      const curRightFlower = localHandFlowerRef.current.Right.flower;
       if (isRightSummoned && !prevRight.isSummoned) {
         const justCycled = Date.now() - lastCycleTimeRef.current.Right < 2000;
         if (!justCycled) {
           handleTriggerAction(
             "summon",
-            `Right Hand: Summoned ${prevRight.flower.toUpperCase()} ✨`,
-            prevRight.flower,
+            `Right Hand: Summoned ${curRightFlower.toUpperCase()} ✨`,
+            curRightFlower,
             "Right",
           );
         }
@@ -563,7 +992,7 @@ export default function VideoCallRoom({
             type: "SUMMON",
             senderId: localParticipant.id,
             hand: "Right",
-            flower: prevRight.flower,
+            flower: curRightFlower,
             isSummoned: true,
             anchor: rightAnchor || undefined,
             timestamp: Date.now(),
@@ -640,12 +1069,14 @@ export default function VideoCallRoom({
         const nextState = {
           Left: {
             ...handSelectionsRef.current.Left,
+            flower: localHandFlowerRef.current.Left.flower,
             isDetected: isLeftDetected,
             isSummoned: isLeftSummoned,
             anchor: isLeftDetected ? leftAnchor : null,
           },
           Right: {
             ...handSelectionsRef.current.Right,
+            flower: localHandFlowerRef.current.Right.flower,
             isDetected: isRightDetected,
             isSummoned: isRightSummoned,
             anchor: isRightDetected ? rightAnchor : null,
@@ -655,7 +1086,7 @@ export default function VideoCallRoom({
         setHandSelections(nextState);
       }
     },
-    [cycleHandFlower, handleTriggerAction, localParticipant.id, sendFlowerSync],
+    [cycleHandFlower, handleTriggerAction, localParticipant.id, sendBouquetSync, sendFlowerSync],
   );
 
   // MediaPipe Hand Tracking (Active ONLY within Video Call Room)
@@ -706,6 +1137,16 @@ export default function VideoCallRoom({
     onReturnToGarden();
   }, [disconnect, onReturnToGarden]);
 
+  // ── Shared Bouquet Holder Routing (Phase 4 Milestone 3C) ──
+  const localClientId = localParticipant?.id || "local-user";
+  const isLocalHolder = Boolean(
+    sharedBouquetState.holderId && sharedBouquetState.holderId === localClientId,
+  );
+  const hasContributions = sharedBouquetState.contributions.length > 0;
+  const isLocalBouquetHolder = hasContributions && isLocalHolder;
+  const isRemoteBouquetHolder =
+    hasContributions && !isLocalHolder && sharedBouquetState.holderId !== null;
+
   return (
     <div
       className="fixed inset-0 z-30 flex flex-col items-center justify-between p-2.5 sm:p-6 bg-[radial-gradient(ellipse_at_center,_rgba(232,67,147,0.06)_0%,_rgba(4,2,10,1)_75%)] text-[var(--foreground)] animate-fade-in select-none overflow-hidden w-full max-w-full box-border"
@@ -733,11 +1174,10 @@ export default function VideoCallRoom({
           <button
             onClick={handleShareInvite}
             title="Click to copy invitation link"
-            className={`flex items-center gap-1.5 rounded-full px-2 sm:px-3 py-1 text-[9px] sm:text-xs font-light transition-all cursor-pointer ${
-              isInviteCopied
-                ? "bg-[rgba(0,184,148,0.2)] text-[#00b894] border border-[#00b894]"
-                : "border border-[rgba(253,203,110,0.25)] bg-[rgba(253,203,110,0.08)] text-[var(--accent-gold)] hover:bg-[rgba(253,203,110,0.18)]"
-            }`}
+            className={`flex items-center gap-1.5 rounded-full px-2 sm:px-3 py-1 text-[9px] sm:text-xs font-light transition-all cursor-pointer ${isInviteCopied
+              ? "bg-[rgba(0,184,148,0.2)] text-[#00b894] border border-[#00b894]"
+              : "border border-[rgba(253,203,110,0.25)] bg-[rgba(253,203,110,0.08)] text-[var(--accent-gold)] hover:bg-[rgba(253,203,110,0.18)]"
+              }`}
           >
             {isInviteCopied ? (
               <span>✓ Link Copied!</span>
@@ -764,13 +1204,12 @@ export default function VideoCallRoom({
           {/* Camera Status */}
           <div className="flex items-center gap-1 sm:gap-1.5 rounded-full border border-[rgba(253,203,110,0.2)] bg-[rgba(10,6,18,0.5)] px-2 sm:px-3 py-1 text-[10px] sm:text-xs text-[var(--text-secondary)]">
             <span
-              className={`h-2 w-2 rounded-full ${
-                isWebcamLive
-                  ? "bg-emerald-400"
-                  : isMediaLoading
-                    ? "bg-amber-400 animate-pulse"
-                    : "bg-neutral-500"
-              }`}
+              className={`h-2 w-2 rounded-full ${isWebcamLive
+                ? "bg-emerald-400"
+                : isMediaLoading
+                  ? "bg-amber-400 animate-pulse"
+                  : "bg-neutral-500"
+                }`}
             />
             <span className="hidden sm:inline">
               {isMediaLoading
@@ -795,6 +1234,26 @@ export default function VideoCallRoom({
             errorMessage={trackingError}
             activeGesture={activeGesture}
           />
+
+          {/* Gesture Monitor Toggle (Desktop/Tablet) */}
+          <button
+            type="button"
+            onClick={toggleGestureMonitor}
+            title={showGestureMonitor ? "Hide Gesture Monitor HUD" : "Show Gesture Monitor HUD"}
+            aria-label={showGestureMonitor ? "Hide Gesture Monitor" : "Show Gesture Monitor"}
+            className={`hidden md:flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-colors cursor-pointer ${
+              showGestureMonitor
+                ? "border-[rgba(253,203,110,0.35)] bg-[rgba(253,203,110,0.15)] text-[var(--accent-gold)]"
+                : "border-[rgba(255,255,255,0.12)] bg-[rgba(255,255,255,0.04)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                showGestureMonitor ? "bg-emerald-400" : "bg-neutral-500"
+              }`}
+            />
+            <span>Gesture Monitor</span>
+          </button>
 
           {/* Layout switcher */}
           <div
@@ -862,11 +1321,10 @@ export default function VideoCallRoom({
                   {handSelections.Left.flower}
                 </span>
                 <span
-                  className={`inline-block h-1.5 w-1.5 rounded-full ml-0.5 ${
-                    handSelections.Left.isSummoned
-                      ? "bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.9)]"
-                      : "bg-neutral-600"
-                  }`}
+                  className={`inline-block h-1.5 w-1.5 rounded-full ml-0.5 ${handSelections.Left.isSummoned
+                    ? "bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.9)]"
+                    : "bg-neutral-600"
+                    }`}
                   title={handSelections.Left.isSummoned ? "Summoned" : "Dormant"}
                 />
                 <span className="text-[9px] text-[var(--text-muted)] hidden md:inline">
@@ -899,11 +1357,10 @@ export default function VideoCallRoom({
                   {handSelections.Right.flower}
                 </span>
                 <span
-                  className={`inline-block h-1.5 w-1.5 rounded-full ml-0.5 ${
-                    handSelections.Right.isSummoned
-                      ? "bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.9)]"
-                      : "bg-neutral-600"
-                  }`}
+                  className={`inline-block h-1.5 w-1.5 rounded-full ml-0.5 ${handSelections.Right.isSummoned
+                    ? "bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.9)]"
+                    : "bg-neutral-600"
+                    }`}
                   title={handSelections.Right.isSummoned ? "Summoned" : "Dormant"}
                 />
                 <span className="text-[9px] text-[var(--text-muted)] hidden md:inline">
@@ -925,15 +1382,15 @@ export default function VideoCallRoom({
             title={
               isOfferingDetected
                 ? "Both hands together in offering pose"
+
                 : "Bring both hands together to offer to bouquet"
             }
           >
             <span
-              className={`h-2 w-2 rounded-full transition-colors ${
-                isOfferingDetected
-                  ? "bg-[var(--accent-rose)] animate-pulse shadow-[0_0_8px_rgba(232,67,147,0.8)]"
-                  : "bg-neutral-600"
-              }`}
+              className={`h-2 w-2 rounded-full transition-colors ${isOfferingDetected
+                ? "bg-[var(--accent-rose)] animate-pulse shadow-[0_0_8px_rgba(232,67,147,0.8)]"
+                : "bg-neutral-600"
+                }`}
             />
             <span
               className={
@@ -960,9 +1417,19 @@ export default function VideoCallRoom({
       </div>
 
       {/* ── Real-Time Palm Pose Validation Telemetry HUD (Measurable Diagnostics) ── */}
-      {(palmTelemetry.Left || palmTelemetry.Right || twoHandTelemetry) && (
-        <div className="z-30 mb-1 flex items-center justify-center shrink-0 w-full max-w-4xl px-2">
-          <div className="flex w-full flex-col sm:flex-row items-center justify-around gap-2 sm:gap-4 rounded-xl border border-[rgba(253,203,110,0.25)] bg-[rgba(10,6,18,0.85)] px-3 py-1.5 text-[10px] font-mono text-[var(--text-secondary)] shadow-lg backdrop-blur-md select-none transition-all">
+      {showGestureMonitor && (palmTelemetry.Left || palmTelemetry.Right || twoHandTelemetry) && (
+        <div className="z-30 mb-1 flex items-center justify-center shrink-0 w-full max-w-4xl px-2 animate-fade-in">
+          <div className="relative flex w-full flex-col sm:flex-row items-center justify-around gap-2 sm:gap-4 rounded-xl border border-[rgba(253,203,110,0.25)] bg-[rgba(10,6,18,0.85)] px-3 py-1.5 text-[10px] font-mono text-[var(--text-secondary)] shadow-lg backdrop-blur-md select-none transition-all">
+            {/* Quick close button in HUD corner */}
+            <button
+              type="button"
+              onClick={toggleGestureMonitor}
+              title="Hide Gesture Monitor (can be re-enabled via call controls)"
+              className="absolute top-1.5 right-2 flex h-4 w-4 items-center justify-center rounded-full text-stone-400 hover:text-stone-100 hover:bg-stone-800/60 transition-colors text-[10px] cursor-pointer"
+              aria-label="Close Gesture Monitor"
+            >
+              ✕
+            </button>
             {(["Left", "Right"] as const).map((side) => {
               const telem = palmTelemetry[side];
               if (!telem) {
@@ -980,11 +1447,10 @@ export default function VideoCallRoom({
                   <div className="flex items-center gap-1.5">
                     <span className="font-bold uppercase tracking-wider text-[var(--accent-gold)]">{side}:</span>
                     <span
-                      className={`px-1.5 py-0.5 rounded text-[9px] font-bold tracking-wider ${
-                        isAccepted
-                          ? "bg-emerald-500/25 text-emerald-300 border border-emerald-500/50 shadow-[0_0_8px_rgba(52,211,153,0.4)]"
-                          : "bg-rose-500/20 text-rose-300 border border-rose-500/40"
-                      }`}
+                      className={`px-1.5 py-0.5 rounded text-[9px] font-bold tracking-wider ${isAccepted
+                        ? "bg-emerald-500/25 text-emerald-300 border border-emerald-500/50 shadow-[0_0_8px_rgba(52,211,153,0.4)]"
+                        : "bg-rose-500/20 text-rose-300 border border-rose-500/40"
+                        }`}
                     >
                       {isAccepted ? "ACCEPTED ✨" : "REJECTED"}
                     </span>
@@ -1018,17 +1484,16 @@ export default function VideoCallRoom({
                 <div className="flex items-center gap-1.5">
                   <span className="font-bold uppercase tracking-wider text-[var(--accent-gold)]">Offering:</span>
                   <span
-                    className={`px-1.5 py-0.5 rounded text-[9px] font-bold tracking-wider ${
-                      twoHandTelemetry.state === "TRIGGERED"
-                        ? "bg-amber-400 text-stone-950 shadow-[0_0_8px_rgba(251,191,36,0.8)]"
-                        : twoHandTelemetry.state === "HOLDING"
-                          ? "bg-emerald-500/25 text-emerald-300 border border-emerald-500/50"
-                          : twoHandTelemetry.state === "APPROACHING"
-                            ? "bg-cyan-500/20 text-cyan-300 border border-cyan-500/40"
-                            : twoHandTelemetry.state === "COOLDOWN"
-                              ? "bg-purple-500/20 text-purple-300 border border-purple-500/40"
-                              : "bg-rose-500/20 text-rose-300 border border-rose-500/40"
-                    }`}
+                    className={`px-1.5 py-0.5 rounded text-[9px] font-bold tracking-wider ${twoHandTelemetry.state === "TRIGGERED"
+                      ? "bg-amber-400 text-stone-950 shadow-[0_0_8px_rgba(251,191,36,0.8)]"
+                      : twoHandTelemetry.state === "HOLDING"
+                        ? "bg-emerald-500/25 text-emerald-300 border border-emerald-500/50"
+                        : twoHandTelemetry.state === "APPROACHING"
+                          ? "bg-cyan-500/20 text-cyan-300 border border-cyan-500/40"
+                          : twoHandTelemetry.state === "COOLDOWN"
+                            ? "bg-purple-500/20 text-purple-300 border border-purple-500/40"
+                            : "bg-rose-500/20 text-rose-300 border border-rose-500/40"
+                      }`}
                   >
                     {twoHandTelemetry.state}
                   </span>
@@ -1080,21 +1545,31 @@ export default function VideoCallRoom({
             {/* Local participant */}
             <VideoParticipantPanel
               participant={localParticipant}
-              className="h-full w-full max-w-full min-h-[140px] max-h-[72vh] md:aspect-auto"
+              className={`h-full w-full max-w-full min-h-[140px] ${
+                showGestureMonitor ? "max-h-[72vh]" : "max-h-[82vh]"
+              } md:aspect-auto`}
               onVideoRef={setLocalVideoEl}
               latestTrackingResultRef={latestResultRef}
               isDebugActive={isDebugActive}
               handFlowerState={handSelections}
               handFlowerStateRef={localHandFlowerRef}
+              sharedBouquetState={sharedBouquetState}
+              sharedBouquetStateRef={sharedBouquetStateRef}
+              isBouquetHolder={isLocalBouquetHolder}
             />
             {/* Remote participant */}
             <VideoParticipantPanel
               participant={remoteParticipant}
-              className="h-full w-full max-w-full min-h-[140px] max-h-[72vh] md:aspect-auto"
+              className={`h-full w-full max-w-full min-h-[140px] ${
+                showGestureMonitor ? "max-h-[72vh]" : "max-h-[82vh]"
+              } md:aspect-auto`}
               onCopyInvite={handleShareInvite}
               isInviteCopied={isInviteCopied}
               handFlowerState={remoteHandSelections}
               handFlowerStateRef={remoteHandFlowerRef}
+              sharedBouquetState={sharedBouquetState}
+              sharedBouquetStateRef={sharedBouquetStateRef}
+              isBouquetHolder={isRemoteBouquetHolder}
             />
           </div>
         ) : (
@@ -1108,6 +1583,9 @@ export default function VideoCallRoom({
               isInviteCopied={isInviteCopied}
               handFlowerState={remoteHandSelections}
               handFlowerStateRef={remoteHandFlowerRef}
+              sharedBouquetState={sharedBouquetState}
+              sharedBouquetStateRef={sharedBouquetStateRef}
+              isBouquetHolder={isRemoteBouquetHolder}
             />
 
             {/* Floating Picture-in-Picture: Local User */}
@@ -1121,6 +1599,9 @@ export default function VideoCallRoom({
                 isDebugActive={isDebugActive}
                 handFlowerState={handSelections}
                 handFlowerStateRef={localHandFlowerRef}
+                sharedBouquetState={sharedBouquetState}
+                sharedBouquetStateRef={sharedBouquetStateRef}
+                isBouquetHolder={isLocalBouquetHolder}
               />
             </div>
           </div>
@@ -1133,6 +1614,8 @@ export default function VideoCallRoom({
           isAudioMuted={isAudioMuted}
           isVideoOff={isVideoOff}
           layout={layout}
+          showGestureMonitor={showGestureMonitor}
+          onToggleGestureMonitor={toggleGestureMonitor}
           onToggleAudio={toggleAudio}
           onToggleVideo={toggleVideo}
           onToggleLayout={toggleLayout}

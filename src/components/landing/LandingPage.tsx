@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useRef, useCallback } from "react";
+import Link from "next/link";
 import Fireflies from "@/components/ui/Fireflies";
 
 interface LandingPageProps {
@@ -42,6 +43,26 @@ export default function LandingPage({ onBegin }: LandingPageProps) {
       {/* Ambient particles */}
       <Fireflies count={35} />
 
+      {/* ─── Top Navigation Bar ──────────────────────────────────── */}
+      <nav className="absolute top-5 right-6 z-20 flex items-center gap-2.5 sm:gap-3 text-xs">
+        <Link
+          href="/bouquet-preview"
+          className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-light text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-[rgba(253,203,110,0.2)] hover:border-[rgba(253,203,110,0.5)] bg-[rgba(10,6,18,0.4)] backdrop-blur-md transition-all active:scale-95 shadow-[0_0_10px_rgba(253,203,110,0.06)]"
+          title="Open 3D Bouquet Editor"
+        >
+          <span>💐</span>
+          <span className="hidden sm:inline">Bouquet Preview</span>
+        </Link>
+        <Link
+          href="/bouquet-viewer"
+          className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-light text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-[rgba(253,203,110,0.2)] hover:border-[rgba(253,203,110,0.5)] bg-[rgba(10,6,18,0.4)] backdrop-blur-md transition-all active:scale-95 shadow-[0_0_10px_rgba(253,203,110,0.06)]"
+          title="Open 3D Bouquet Viewer"
+        >
+          <span>💎</span>
+          <span className="hidden sm:inline">3D Bouquet Viewer</span>
+        </Link>
+      </nav>
+
       {/* ─── Centered Content Container ───────────────────────────── */}
       <div
         ref={contentRef}
@@ -73,6 +94,24 @@ export default function LandingPage({ onBegin }: LandingPageProps) {
             Begin
           </span>
         </button>
+
+        {/* ─── Bouquet Navigation Buttons ─────────────────────────── */}
+        <div className="mt-8 sm:mt-10 flex items-center justify-center gap-3 sm:gap-4 flex-wrap">
+          <Link
+            href="/bouquet-preview"
+            className="group flex items-center gap-2 rounded-full px-5 py-2.5 sm:px-6 sm:py-2.5 text-xs sm:text-sm font-light tracking-wider text-[var(--text-primary)] border border-[rgba(253,203,110,0.25)] bg-[rgba(10,6,18,0.5)] backdrop-blur-sm hover:border-[rgba(253,203,110,0.6)] hover:bg-[rgba(232,67,147,0.15)] transition-all shadow-[0_0_15px_rgba(253,203,110,0.1)] hover:shadow-[0_0_25px_rgba(253,203,110,0.25)] active:scale-95 cursor-pointer"
+          >
+            <span className="text-sm sm:text-base group-hover:scale-110 transition-transform">💐</span>
+            <span>Bouquet Preview</span>
+          </Link>
+          <Link
+            href="/bouquet-viewer"
+            className="group flex items-center gap-2 rounded-full px-5 py-2.5 sm:px-6 sm:py-2.5 text-xs sm:text-sm font-light tracking-wider text-[var(--text-secondary)] border border-[rgba(253,203,110,0.2)] bg-[rgba(10,6,18,0.5)] backdrop-blur-sm hover:border-[rgba(253,203,110,0.5)] hover:bg-[rgba(162,155,254,0.15)] hover:text-[var(--text-primary)] transition-all shadow-[0_0_15px_rgba(162,155,254,0.08)] hover:shadow-[0_0_25px_rgba(253,203,110,0.2)] active:scale-95 cursor-pointer"
+          >
+            <span className="text-sm sm:text-base group-hover:scale-110 transition-transform">💎</span>
+            <span>3D Bouquet Viewer</span>
+          </Link>
+        </div>
       </div>
 
       {/* ─── Bottom atmospheric vignette fade ──────────────────────── */}

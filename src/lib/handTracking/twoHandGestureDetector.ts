@@ -102,6 +102,7 @@ function getHandSortKey(h: DetectedHand): string {
 export class TwoHandGestureDetector {
   private readonly config: Required<TwoHandDetectorConfig>;
   private holdFrames = 0;
+  private consecutiveDropFrames = 0;
   private wasInProximity = false;
   private hasTriggeredForCurrentProximity = false;
   private lastTriggerTimestamp = 0;
@@ -109,10 +110,10 @@ export class TwoHandGestureDetector {
 
   constructor(config?: TwoHandDetectorConfig) {
     this.config = {
-      entryThreshold: config?.entryThreshold ?? 0.175,
-      releaseThreshold: config?.releaseThreshold ?? 0.250,
-      maxPalmDist: config?.maxPalmDist ?? 0.190,
-      maxWristDist: config?.maxWristDist ?? 0.240,
+      entryThreshold: config?.entryThreshold ?? 0.220,
+      releaseThreshold: config?.releaseThreshold ?? 0.300,
+      maxPalmDist: config?.maxPalmDist ?? 0.240,
+      maxWristDist: config?.maxWristDist ?? 0.280,
       minHoldFrames: config?.minHoldFrames ?? 3,
       cooldownMs: config?.cooldownMs ?? 2000,
     };
@@ -140,8 +141,29 @@ export class TwoHandGestureDetector {
 
     // Check if at least 2 hands are detected
     if (!result.hands || result.hands.length < 2) {
-      // Safe reset on tracking loss
+      // Allow brief tracking dropout grace period (up to 2 frames ~70-100ms) when hands cup or occlude
+      if (this.wasInProximity && this.consecutiveDropFrames < 2) {
+        this.consecutiveDropFrames++;
+        return {
+          state: inCooldown ? "COOLDOWN" : (this.holdFrames >= this.config.minHoldFrames ? "HOLDING" : "APPROACHING"),
+          isProximityDetected: true,
+          isConfirmed: this.holdFrames >= this.config.minHoldFrames,
+          justTriggered: false,
+          holdFrames: this.holdFrames,
+          minHoldFrames: this.config.minHoldFrames,
+          cooldownRemainingMs,
+          isCooldownActive: inCooldown,
+          distance: null,
+          effectiveEntryThreshold: this.config.entryThreshold,
+          rejectionReason: "momentary tracking dropout grace",
+          handIds: this.activeHandIds,
+          anchorPoint: null,
+        };
+      }
+
+      // Proximity broken or confirmed lost: safe reset
       this.holdFrames = 0;
+      this.consecutiveDropFrames = 0;
       this.wasInProximity = false;
       this.hasTriggeredForCurrentProximity = false;
       this.activeHandIds = null;
@@ -162,6 +184,8 @@ export class TwoHandGestureDetector {
         anchorPoint: null,
       };
     }
+
+    this.consecutiveDropFrames = 0;
 
     // Select top 2 hands and sort deterministically to eliminate array order dependency
     const candidates = result.hands.slice(0, 2);
@@ -207,7 +231,7 @@ export class TwoHandGestureDetector {
     const spanB = dist3D(wristB, handB.landmarks[9]);
     const avgSpan = Math.max(0.08, (spanA + spanB) / 2);
     // Relative scale factor around standard hand span (~0.20)
-    const scaleFactor = Math.max(0.75, Math.min(1.40, avgSpan / 0.20));
+    const scaleFactor = Math.max(0.90, Math.min(1.45, avgSpan / 0.20));
 
     const effectiveEntry = this.config.entryThreshold * scaleFactor;
     const effectiveRelease = this.config.releaseThreshold * scaleFactor;
@@ -339,6 +363,7 @@ export class TwoHandGestureDetector {
    */
   public reset(): void {
     this.holdFrames = 0;
+    this.consecutiveDropFrames = 0;
     this.wasInProximity = false;
     this.hasTriggeredForCurrentProximity = false;
     this.lastTriggerTimestamp = 0;

@@ -53,9 +53,11 @@ export class RoseModel implements FlowerModel {
   private readonly T_B1 = 15.0;
 
   private petals: RosePetalDef[] = [];
+  private bloomScale = 1.0;
 
-  constructor(options?: { isGardenScene?: boolean }) {
+  constructor(options?: { isGardenScene?: boolean; bloomScale?: number }) {
     this.isGardenScene = options?.isGardenScene ?? true;
+    this.bloomScale = options?.bloomScale ?? 1.0;
     this.group = new THREE.Group();
 
     if (this.isGardenScene) {
@@ -166,6 +168,10 @@ export class RoseModel implements FlowerModel {
 
   setBloomProgress(progress: number) {
     this.manualProgress = Math.max(0, Math.min(1, progress));
+  }
+
+  setBloomScale(scale: number) {
+    this.bloomScale = Math.max(0.1, scale);
   }
 
   setMaterialSizes(baseSize: number, glowSize: number) {
@@ -307,7 +313,7 @@ export class RoseModel implements FlowerModel {
         const s = 0.88 + frac * 0.12; // s from 0.88 to 1.0
         const sx = this.stemX(s, t);
         const sy = this.stemY(s);
-        const rCup = (4.0 * this.S + Math.sin(frac * Math.PI * 0.5) * 8.5 * this.S) * calyxGrowth;
+        const rCup = (4.0 * this.S + Math.sin(frac * Math.PI * 0.5) * 8.5 * this.S) * calyxGrowth * this.bloomScale;
 
         for (let k = 0; k < 10; k++) {
           const phi = (k * Math.PI * 2) / 10;
@@ -322,8 +328,8 @@ export class RoseModel implements FlowerModel {
         const sepalPhi = (sIdx * Math.PI * 2) / 5 + 0.2;
         for (let iu = 0; iu <= 8; iu++) {
           const u = iu / 8;
-          const sepalR = (8 * this.S + u * 10 * this.S) * calyxGrowth;
-          const sepalY = hy + u * 8 * this.S * calyxGrowth;
+          const sepalR = (8 * this.S + u * 10 * this.S) * calyxGrowth * this.bloomScale;
+          const sepalY = hy + u * 8 * this.S * calyxGrowth * this.bloomScale;
           const sx = hx + sepalR * Math.cos(sepalPhi);
           const sz = sepalR * Math.sin(sepalPhi);
           addPoint(sx, sepalY, sz, 60, 130, 50);
@@ -404,8 +410,8 @@ export class RoseModel implements FlowerModel {
         const layerLag = p.layer * 0.12;
         const layerE = smooth(Math.max(0, Math.min(1, (e - layerLag) / (1 - layerLag))));
 
-        const currentL = p.L * (0.4 + 0.6 * layerE) * (0.35 + 0.65 * rev);
-        const currentW = p.W * (0.45 + 0.55 * layerE) * (0.35 + 0.65 * rev);
+        const currentL = p.L * (0.4 + 0.6 * layerE) * (0.35 + 0.65 * rev) * this.bloomScale;
+        const currentW = p.W * (0.45 + 0.55 * layerE) * (0.35 + 0.65 * rev) * this.bloomScale;
         const a0 = lerp(p.aoClosed, p.aoOpen, layerE);
         const curl = lerp(0.2, p.curl, layerE);
 

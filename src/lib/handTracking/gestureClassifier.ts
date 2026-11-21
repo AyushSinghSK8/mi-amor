@@ -492,15 +492,18 @@ export function classifyHandGesture(
   if (isThumbsUp) {
     failureReasons.push("thumb erect (thumbs up)");
   }
-  if (minFingerCurl < 0.35) {
+  if (minFingerCurl < 0.42) {
     const weakFinger = FOUR_FINGERS.find((f) => fingerResults[f.key].curlScore === minFingerCurl);
-    failureReasons.push(`${weakFinger?.key || "finger"} extended (curl=${minFingerCurl.toFixed(2)} < 0.35)`);
+    failureReasons.push(`${weakFinger?.key || "finger"} extended (curl=${minFingerCurl.toFixed(2)} < 0.42)`);
   }
-  if (radialCurlScore < 0.50) {
-    failureReasons.push(`radial fingers loose (curl=${radialCurlScore.toFixed(2)} < 0.50)`);
+  if (radialCurlScore < 0.58) {
+    failureReasons.push(`radial fingers loose (curl=${radialCurlScore.toFixed(2)} < 0.58)`);
   }
-  if (weightedFistScore < 0.65) {
-    failureReasons.push(`weighted score ${weightedFistScore.toFixed(2)} < 0.65`);
+  if (weightedFistScore < 0.72) {
+    failureReasons.push(`weighted score ${weightedFistScore.toFixed(2)} < 0.72`);
+  }
+  if (thumbScore < 0.40) {
+    failureReasons.push(`thumb loose/not tucked (score=${thumbScore.toFixed(2)} < 0.40)`);
   }
   if (isAllFingersExtended && palmRejectionReason) {
     failureReasons.push(palmRejectionReason);
@@ -556,14 +559,16 @@ export function classifyHandGesture(
 
   // --- Rule B: CLOSED_FIST ---
   // Criteria:
-  // 1. Weighted fist score >= 0.65
-  // 2. Minimum curl of every finger >= 0.35 (ensures no single finger is pointing or in peace sign)
-  // 3. Radial fingers (index + middle) curl >= 0.50 (distinguishes natural fist from relaxed hand)
-  // 4. Thumb is not an erect thumbs-up gesture
+  // 1. Weighted fist score >= 0.72 (prevents relaxed curving fingers from triggering)
+  // 2. Minimum curl of every finger >= 0.42 (ensures all 4 fingers are tightly flexed into palm)
+  // 3. Radial fingers (index + middle) curl >= 0.58 (distinguishes intentional fist from relaxed resting hand)
+  // 4. Thumb score >= 0.40 (requires thumb to be tucked or folded over knuckles, not relaxed or splayed)
+  // 5. Thumb is not an erect thumbs-up gesture
   if (
-    weightedFistScore >= 0.65 &&
-    minFingerCurl >= 0.35 &&
-    radialCurlScore >= 0.50 &&
+    weightedFistScore >= 0.72 &&
+    minFingerCurl >= 0.42 &&
+    radialCurlScore >= 0.58 &&
+    thumbScore >= 0.40 &&
     !isThumbsUp
   ) {
     let conf = 0.82 + 0.12 * weightedFistScore;

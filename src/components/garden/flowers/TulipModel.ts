@@ -49,9 +49,11 @@ export class TulipModel implements FlowerModel {
   private readonly T_B1 = 15.0;
 
   private tepals: TulipTepalDef[] = [];
+  private bloomScale = 1.0;
 
-  constructor(options?: { isGardenScene?: boolean }) {
+  constructor(options?: { isGardenScene?: boolean; bloomScale?: number }) {
     this.isGardenScene = options?.isGardenScene ?? true;
+    this.bloomScale = options?.bloomScale ?? 1.0;
     this.group = new THREE.Group();
 
     if (this.isGardenScene) {
@@ -124,6 +126,10 @@ export class TulipModel implements FlowerModel {
 
   setBloomProgress(progress: number) {
     this.manualProgress = Math.max(0, Math.min(1, progress));
+  }
+
+  setBloomScale(scale: number) {
+    this.bloomScale = Math.max(0.1, scale);
   }
 
   setMaterialSizes(baseSize: number, glowSize: number) {
@@ -329,13 +335,13 @@ export class TulipModel implements FlowerModel {
       // 4A. Internal Stamens and Pistil
       if (e > 0.25) {
         const stamenE = smooth((e - 0.25) / 0.5);
-        const stamenH = 36 * this.S * stamenE;
+        const stamenH = 36 * this.S * stamenE * this.bloomScale;
 
         // Tri-lobed golden pistil at center
         for (let i = 0; i < 60; i++) {
           const frac = i / 60;
           const py = frac * stamenH;
-          const pr = 4 * (1 - frac * 0.3);
+          const pr = 4 * (1 - frac * 0.3) * this.bloomScale;
           const pa = i * 2.4;
           const px = pr * Math.cos(pa);
           const pz = pr * Math.sin(pa);
@@ -351,12 +357,12 @@ export class TulipModel implements FlowerModel {
         // 6 Dark violet/amber anthers around pistil
         for (let k = 0; k < 6; k++) {
           const stamenAngle = (k * Math.PI * 2) / 6;
-          const sRad = 12 * this.S * stamenE;
+          const sRad = 12 * this.S * stamenE * this.bloomScale;
           const sx = sRad * Math.cos(stamenAngle);
           const sz = sRad * Math.sin(stamenAngle);
 
           for (let an = 0; an < 12; an++) {
-            const anH = (stamenH * 0.45) + an * 1.2;
+            const anH = (stamenH * 0.45) + an * 1.2 * this.bloomScale;
             const xp = sx * cp + sz * sp;
             const zp = -sx * sp + sz * cp;
             const sy = anH * ct - zp * st;
@@ -372,8 +378,8 @@ export class TulipModel implements FlowerModel {
         const outerBonus = tp.isOuter ? 0.08 : 0.0;
         const tepalE = Math.min(1, Math.max(0, e + outerBonus));
 
-        const currentL = tp.L * (0.42 + 0.58 * tepalE) * (0.35 + 0.65 * rev);
-        const currentW = tp.W * (0.5 + 0.5 * tepalE) * (0.35 + 0.65 * rev);
+        const currentL = tp.L * (0.42 + 0.58 * tepalE) * (0.35 + 0.65 * rev) * this.bloomScale;
+        const currentW = tp.W * (0.5 + 0.5 * tepalE) * (0.35 + 0.65 * rev) * this.bloomScale;
 
         // Midrib takeoff angle and curvature:
         // Closed bud: upright (0.12 rad), curling inward at top (-0.25)

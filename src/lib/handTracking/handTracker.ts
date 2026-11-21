@@ -269,9 +269,11 @@ export class HandTracker {
       });
     }
 
-    // 4. Simultaneous Two-Hand Disjoint Handedness Constraint:
-    // If exactly 2 hands are detected, ensure they do not share the same handedness
-    if (results.length === 2 && results[0].handedness === results[1].handedness) {
+    // 4. Simultaneous Two-Hand Spatial Handedness Constraint:
+    // If exactly 2 hands are detected, enforce spatial consistency:
+    // In unmirrored camera coordinates, the hand with smaller x is the subject's Right hand,
+    // and the hand with larger x is the subject's Left hand.
+    if (results.length === 2) {
       // In unmirrored camera coordinates, the hand with smaller x is the subject's Right hand
       const x0 = results[0].landmarks[0]?.x ?? 0.5;
       const x1 = results[1].landmarks[0]?.x ?? 0.5;

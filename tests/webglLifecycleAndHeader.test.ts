@@ -23,14 +23,16 @@
  */
 
 import * as THREE from "three";
+import * as fs from "fs";
+import * as path from "path";
 import {
   BOUQUET_COMPOSITIONS,
   ALL_COMPOSITION_IDS,
   BouquetCompositionId,
-  BouquetCompositionConfig,
   serializeCatalog,
   deserializeCatalog,
 } from "../src/components/garden/flowers/bouquetCompositions";
+import { SharedBouquetComposer } from "../src/components/garden/flowers/Bouquet";
 
 let passed = 0;
 let failed = 0;
@@ -119,7 +121,6 @@ class BrowserGPUContextPool {
   }
 
   releaseRenderer(r: MockPageRendererInstance) {
-    r.forceContextLoss();
     r.dispose();
     this.activeContexts.delete(r);
   }
@@ -138,7 +139,7 @@ assert(gpuPool.getActiveCount() === 1, "Preview creates exactly one active WebGL
 // Test 1.2: Navigating to Viewer cleanly releases Preview and mounts Viewer
 gpuPool.releaseRenderer(previewRenderer);
 assert(gpuPool.getActiveCount() === 0, "Navigating away from Preview frees its WebGL context (pool count = 0)");
-assert(previewRenderer.isContextLost && previewRenderer.isDisposed, "Preview renderer was explicitly forced to lose context and disposed");
+assert(!previewRenderer.isContextLost && previewRenderer.isDisposed, "Preview renderer was cleanly disposed without triggering context loss");
 
 const viewerRenderer = gpuPool.createRenderer();
 assert(gpuPool.getActiveCount() === 1, "Viewer creates exactly one active WebGL renderer (pool count = 1)");
@@ -197,6 +198,54 @@ assert(
 assert(
   restoredComp.slots[0].relativeScale === 1.25,
   "WebGL recovery preserves flower scale factor edits (1.25x)"
+);
+
+// Test 1.7: SharedBouquetComposer setComposition deduplication prevents redundant rebuilds
+const composer = new SharedBouquetComposer({ baseScale: 0.95, enableSway: false });
+composer.setComposition(BOUQUET_COMPOSITIONS.lily_rose);
+assert(composer.built === true, "SharedBouquetComposer reports built === true after initial build");
+assert(composer.group.children.length > 0, "SharedBouquetComposer contains mounted bouquetRoot");
+const initialRoot = composer.group.children[0];
+
+// Call setComposition again with the exact same config object reference
+composer.setComposition(BOUQUET_COMPOSITIONS.lily_rose);
+assert(
+  composer.group.children[0] === initialRoot,
+  "Calling setComposition with identical config reference skips teardown and preserves root group instance"
+);
+
+// Call setComposition with an equivalent deserialized config
+const clonedComp = deserializeCatalog(serializeCatalog(BOUQUET_COMPOSITIONS)).lily_rose;
+composer.setComposition(clonedComp);
+assert(
+  composer.group.children[0] === initialRoot,
+  "Calling setComposition with identical deserialized content skips teardown and preserves root group instance"
+);
+
+// Test 1.8: Switching to a different composition properly rebuilds
+composer.setComposition(BOUQUET_COMPOSITIONS.tulip_tulip);
+assert(
+  composer.group.children[0] !== initialRoot,
+  "Calling setComposition with a different composition properly rebuilds with new root group"
+);
+assert(composer.built === true, "Composer reports built === true after legitimate composition change");
+
+// Test 1.9: Disposal sets built to false and removes all children
+composer.dispose();
+assert(composer.built === false, "Composer reports built === false after dispose()");
+assert(composer.group.children.length === 0, "Composer group has 0 children after dispose()");
+
+// Test 1.10: WebGL cleanup source code does NOT contain forceContextLoss or loseContext
+const viewerSource = fs.readFileSync(path.join(__dirname, "../src/components/garden/flowers/BouquetViewer.tsx"), "utf8");
+const studioSource = fs.readFileSync(path.join(__dirname, "../src/components/garden/flowers/BouquetPreviewStudio.tsx"), "utf8");
+
+assert(
+  !viewerSource.includes("forceContextLoss") && !viewerSource.includes("loseContext"),
+  "BouquetViewer.tsx does NOT call forceContextLoss or loseContext in cleanup hooks"
+);
+assert(
+  !studioSource.includes("forceContextLoss") && !studioSource.includes("loseContext"),
+  "BouquetPreviewStudio.tsx does NOT call forceContextLoss or loseContext in cleanup hooks"
 );
 
 // ═════════════════════════════════════════════════════════════════════════

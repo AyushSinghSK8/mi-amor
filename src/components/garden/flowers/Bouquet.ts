@@ -259,6 +259,39 @@ export class SharedBouquetComposer {
   }
 
   /**
+   * Compares two bouquet composition configs for physical and visual equivalence.
+   */
+  private areCompositionsEqual(a: BouquetCompositionConfig, b: BouquetCompositionConfig): boolean {
+    if (a === b) return true;
+    if (a.id !== b.id) return false;
+    if (a.primarySpecies !== b.primarySpecies || a.secondarySpecies !== b.secondarySpecies) return false;
+    if (a.slots.length !== b.slots.length) return false;
+
+    for (let i = 0; i < a.slots.length; i++) {
+      const sA = a.slots[i];
+      const sB = b.slots[i];
+      if (sA.species !== sB.species) return false;
+      if (Math.abs((sA.relativeScale ?? 1) - (sB.relativeScale ?? 1)) > 0.001) return false;
+      if (Math.abs((sA.stemLengthFactor ?? 1) - (sB.stemLengthFactor ?? 1)) > 0.001) return false;
+      if (
+        Math.abs(sA.position.x - sB.position.x) > 0.001 ||
+        Math.abs(sA.position.y - sB.position.y) > 0.001 ||
+        Math.abs(sA.position.z - sB.position.z) > 0.001
+      ) {
+        return false;
+      }
+      if (
+        Math.abs(sA.rotation.x - sB.rotation.x) > 0.001 ||
+        Math.abs(sA.rotation.y - sB.rotation.y) > 0.001 ||
+        Math.abs(sA.rotation.z - sB.rotation.z) > 0.001
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /**
    * Directly sets one of the 10 art-directed compositions by ID or config and rebuilds.
    */
   public setComposition(compositionIdOrConfig: BouquetCompositionId | BouquetCompositionConfig): void {
@@ -268,6 +301,14 @@ export class SharedBouquetComposer {
         : compositionIdOrConfig;
     if (!config) return;
 
+    // Guard against redundant teardown and rebuild if the same composition is already built
+    if (this.isBuilt && this.activeComposition) {
+      if (this.activeComposition === config || this.areCompositionsEqual(this.activeComposition, config)) {
+        this.activeComposition = config;
+        return;
+      }
+    }
+
     this.activeComposition = config;
     this.primaryFlower = config.primarySpecies;
     this.secondaryFlower = config.secondarySpecies;
@@ -276,6 +317,13 @@ export class SharedBouquetComposer {
       this.forcedCompositionId = config.id;
     }
     this.buildComposition();
+  }
+
+  /**
+   * Returns whether the bouquet is currently constructed and ready to render.
+   */
+  public get built(): boolean {
+    return this.isBuilt;
   }
 
   /**
@@ -1063,6 +1111,7 @@ export class SharedBouquetComposer {
    * Clears child meshes and disposes their models and geometries cleanly.
    */
   private clearScene(): void {
+    this.isBuilt = false;
     for (const slot of this.slots) {
       slot.model.dispose();
     }

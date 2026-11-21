@@ -1077,13 +1077,17 @@ export const BouquetPreviewStudio: React.FC = () => {
     }
 
     // 3. WebGL Renderer
-    const isMobileDevice = typeof window !== "undefined" && (window.innerWidth < 768 || "ontouchstart" in window);
+    const isMobileDevice =
+      typeof window !== "undefined" &&
+      (window.innerWidth < 768 ||
+        /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent || "") ||
+        "ontouchstart" in window);
     let renderer: THREE.WebGLRenderer;
     try {
       renderer = new THREE.WebGLRenderer({
         alpha: true,
         antialias: !isMobileDevice,
-        powerPreference: "high-performance",
+        powerPreference: isMobileDevice ? "default" : "high-performance",
         failIfMajorPerformanceCaveat: false,
       });
     } catch (err) {
@@ -1096,7 +1100,7 @@ export const BouquetPreviewStudio: React.FC = () => {
       return;
     }
 
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isMobileDevice ? 1.5 : 2));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isMobileDevice ? 1.25 : 2));
     renderer.setClearColor(0x000000, 0);
 
     const canvas = renderer.domElement;
@@ -1529,12 +1533,7 @@ export const BouquetPreviewStudio: React.FC = () => {
       composer.dispose();
 
       try {
-        renderer.forceContextLoss();
         renderer.dispose();
-        const gl = renderer.getContext?.();
-        if (gl && typeof gl.getExtension === "function") {
-          gl.getExtension("WEBGL_lose_context")?.loseContext();
-        }
       } catch (e) {
         console.warn("BouquetPreviewStudio renderer disposal error:", e);
       }

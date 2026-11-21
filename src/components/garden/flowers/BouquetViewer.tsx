@@ -252,9 +252,8 @@ export function BouquetViewer() {
       if (loadedCatalog?.compositions && isMounted) {
         const deserialized = deserializeCatalog(loadedCatalog);
         setCatalog(deserialized);
-        if (composerRef.current) {
-          composerRef.current.setComposition(deserialized[selectedId]);
-          composerRef.current.setComposition(deserialized[initialId] || deserialized.lily_rose);
+        if (initialId && initialId !== selectedId) {
+          setSelectedId(initialId);
         }
       }
     }
@@ -419,13 +418,19 @@ export function BouquetViewer() {
       const comp = customComposition && customComposition.id === id ? customComposition : catalog[id] || BOUQUET_COMPOSITIONS[id];
       composerRef.current.setComposition(comp);
 
-      // Re-enable shadows on meshes
-      composerRef.current.group.traverse((obj) => {
-        if (obj instanceof THREE.Mesh) {
-          obj.castShadow = true;
-          obj.receiveShadow = true;
-        }
-      });
+      const isMobile =
+        typeof window !== "undefined" &&
+        (window.innerWidth < 768 ||
+          /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent || "") ||
+          "ontouchstart" in window);
+      if (!isMobile) {
+        composerRef.current.group.traverse((obj) => {
+          if (obj instanceof THREE.Mesh) {
+            obj.castShadow = true;
+            obj.receiveShadow = true;
+          }
+        });
+      }
     }
   };
 
@@ -447,21 +452,26 @@ export function BouquetViewer() {
     scene.add(ambientLight);
 
     // Warm Sun/Studio Key Light
-    const isMobileDevice = typeof window !== "undefined" && (window.innerWidth < 768 || "ontouchstart" in window);
+    const isMobileDevice =
+      typeof window !== "undefined" &&
+      (window.innerWidth < 768 ||
+        /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent || "") ||
+        "ontouchstart" in window);
+
     const keyLight = new THREE.DirectionalLight(0xfff5ea, 1.25);
     keyLight.position.set(130, 240, 260);
-    keyLight.castShadow = true;
-    keyLight.shadow.mapSize.width = 1024;
-    keyLight.shadow.mapSize.height = 1024;
-    keyLight.shadow.mapSize.width = isMobileDevice ? 512 : 1024;
-    keyLight.shadow.mapSize.height = isMobileDevice ? 512 : 1024;
-    keyLight.shadow.camera.near = 50;
-    keyLight.shadow.camera.far = 700;
-    keyLight.shadow.camera.left = -160;
-    keyLight.shadow.camera.right = 160;
-    keyLight.shadow.camera.top = 180;
-    keyLight.shadow.camera.bottom = -140;
-    keyLight.shadow.bias = -0.001;
+    keyLight.castShadow = !isMobileDevice;
+    if (!isMobileDevice) {
+      keyLight.shadow.mapSize.width = 1024;
+      keyLight.shadow.mapSize.height = 1024;
+      keyLight.shadow.camera.near = 50;
+      keyLight.shadow.camera.far = 700;
+      keyLight.shadow.camera.left = -160;
+      keyLight.shadow.camera.right = 160;
+      keyLight.shadow.camera.top = 180;
+      keyLight.shadow.camera.bottom = -140;
+      keyLight.shadow.bias = -0.001;
+    }
     scene.add(keyLight);
 
     // Soft Fill Light (cooler, fills left shadow side)
@@ -504,7 +514,7 @@ export function BouquetViewer() {
     const contactShadow = new THREE.Mesh(shadowGeom, shadowMat);
     contactShadow.rotation.x = -Math.PI / 2;
     contactShadow.position.y = -32;
-    contactShadow.receiveShadow = true;
+    contactShadow.receiveShadow = !isMobileDevice;
     scene.add(contactShadow);
     contactShadowRef.current = contactShadow;
 
@@ -519,23 +529,25 @@ export function BouquetViewer() {
       renderer = new THREE.WebGLRenderer({
         alpha: false, // Fully opaque canvas
         antialias: !isMobileDevice,
-        powerPreference: "high-performance",
+        powerPreference: isMobileDevice ? "default" : "high-performance",
         failIfMajorPerformanceCaveat: false,
       });
     } catch (err) {
       console.error("BouquetViewer: WebGL context creation failed", err);
       queueMicrotask(() => {
         setWebglError(
-          "A WebGL context could not be created. The browser or GPU has temporarily blocked WebGL or exhausted available contexts."
+          "A WebGL graphics context could not be created or was lost. The browser or GPU has temporarily blocked WebGL or exhausted available contexts."
         );
       });
       return;
     }
 
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isMobileDevice ? 1.5 : 2));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isMobileDevice ? 1.25 : 2.0));
     renderer.setClearColor(theme.clearColor, 1.0);
-    renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.enabled = !isMobileDevice;
+    if (!isMobileDevice) {
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    }
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.05;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -577,13 +589,15 @@ export function BouquetViewer() {
     // Offset bouquet by -85 so the visual center (midway between apex at 220 and cuts at -35) is centered at origin
     composer.group.position.y = -85;
 
-    // Enable shadows on meshes
-    composer.group.traverse((obj) => {
-      if (obj instanceof THREE.Mesh) {
-        obj.castShadow = true;
-        obj.receiveShadow = true;
-      }
-    });
+    // Enable shadows on meshes only on desktop
+    if (!isMobileDevice) {
+      composer.group.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          obj.castShadow = true;
+          obj.receiveShadow = true;
+        }
+      });
+    }
 
     scene.add(composer.group);
     composerRef.current = composer;
@@ -652,10 +666,12 @@ export function BouquetViewer() {
       contactShadow.position.y = -85 - orbit.panY;
       contactShadow.scale.setScalar(orbit.zoom);
 
-      try {
-        renderer.render(scene, camera);
-      } catch (renderErr) {
-        console.warn("BouquetViewer render loop error:", renderErr);
+      if (composer.built && !isDisposed) {
+        try {
+          renderer.render(scene, camera);
+        } catch (renderErr) {
+          console.warn("BouquetViewer render loop error:", renderErr);
+        }
       }
     };
 
@@ -845,12 +861,7 @@ export function BouquetViewer() {
       shadowTex.dispose();
 
       try {
-        renderer.forceContextLoss();
         renderer.dispose();
-        const gl = renderer.getContext?.();
-        if (gl && typeof gl.getExtension === "function") {
-          gl.getExtension("WEBGL_lose_context")?.loseContext();
-        }
       } catch (e) {
         console.warn("BouquetViewer renderer disposal error:", e);
       }
@@ -868,12 +879,19 @@ export function BouquetViewer() {
   useEffect(() => {
     if (composerRef.current) {
       composerRef.current.setComposition(activeComp);
-      composerRef.current.group.traverse((obj) => {
-        if (obj instanceof THREE.Mesh) {
-          obj.castShadow = true;
-          obj.receiveShadow = true;
-        }
-      });
+      const isMobile =
+        typeof window !== "undefined" &&
+        (window.innerWidth < 768 ||
+          /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent || "") ||
+          "ontouchstart" in window);
+      if (!isMobile) {
+        composerRef.current.group.traverse((obj) => {
+          if (obj instanceof THREE.Mesh) {
+            obj.castShadow = true;
+            obj.receiveShadow = true;
+          }
+        });
+      }
     }
   }, [activeComp]);
 

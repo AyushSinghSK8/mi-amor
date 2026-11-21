@@ -139,6 +139,14 @@ export const BouquetPreviewStudio: React.FC = () => {
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState<boolean>(false);
   const [mobileActiveTab, setMobileActiveTab] = useState<"transforms" | "slots" | "arrangements" | "view">("transforms");
 
+  // ── 3D. Header Dropdown / Menu States ──
+  const [mobileMoreMenuOpen, setMobileMoreMenuOpen] = useState<boolean>(false);
+  const [desktopResetMenuOpen, setDesktopResetMenuOpen] = useState<boolean>(false);
+  const mobileMoreMenuRef = useRef<HTMLDivElement | null>(null);
+  const mobileMoreButtonRef = useRef<HTMLButtonElement | null>(null);
+  const desktopResetMenuRef = useRef<HTMLDivElement | null>(null);
+  const desktopResetButtonRef = useRef<HTMLButtonElement | null>(null);
+
   // History stack per arrangement session: stores snapshot of active composition
   const historyRef = useRef<Record<BouquetCompositionId, BouquetCompositionConfig[]>>({
     lily_lily: [],
@@ -199,6 +207,50 @@ export const BouquetPreviewStudio: React.FC = () => {
   useEffect(() => {
     transformModeRef.current = transformMode;
   }, [transformMode]);
+
+  // Close header dropdown menus on outside pointerdown / touchstart or Escape
+  useEffect(() => {
+    if (!mobileMoreMenuOpen && !desktopResetMenuOpen) return;
+
+    const handlePointerDownOutside = (e: MouseEvent | TouchEvent) => {
+      const target = e.target as Node;
+      if (
+        mobileMoreMenuOpen &&
+        mobileMoreMenuRef.current &&
+        !mobileMoreMenuRef.current.contains(target) &&
+        mobileMoreButtonRef.current &&
+        !mobileMoreButtonRef.current.contains(target)
+      ) {
+        setMobileMoreMenuOpen(false);
+      }
+      if (
+        desktopResetMenuOpen &&
+        desktopResetMenuRef.current &&
+        !desktopResetMenuRef.current.contains(target) &&
+        desktopResetButtonRef.current &&
+        !desktopResetButtonRef.current.contains(target)
+      ) {
+        setDesktopResetMenuOpen(false);
+      }
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setMobileMoreMenuOpen(false);
+        setDesktopResetMenuOpen(false);
+      }
+    };
+
+    document.addEventListener("mousedown", handlePointerDownOutside);
+    document.addEventListener("touchstart", handlePointerDownOutside, { passive: true });
+    window.addEventListener("keydown", handleKeyDown);
+
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDownOutside);
+      document.removeEventListener("touchstart", handlePointerDownOutside);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [mobileMoreMenuOpen, desktopResetMenuOpen]);
 
   // ── 5. Three.js References ──
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -1602,17 +1654,27 @@ export const BouquetPreviewStudio: React.FC = () => {
 
   return (
     <div className="flex flex-col h-screen h-[100dvh] w-screen bg-[#0e1117] text-slate-100 overflow-hidden select-none font-sans pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)] pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)]">
-      {/* ── Hidden JSON File Input for Import ── */}
+      {/* ── Hidden JSON File Input for Import (accessible for mobile/desktop programmatic click) ── */}
       <input
         type="file"
         ref={fileInputRef}
         onChange={handleImportJSON}
-        accept=".json,application/json"
-        className="hidden"
+        accept=".json,application/json,text/plain,application/octet-stream,text/json"
+        tabIndex={-1}
+        aria-hidden="true"
+        style={{
+          position: "fixed",
+          top: "-9999px",
+          left: "-9999px",
+          opacity: 0,
+          width: "1px",
+          height: "1px",
+          pointerEvents: "none",
+        }}
       />
 
       {/* ── Top Header Toolbar ── */}
-      <header className="bg-[#161b22] border-b border-slate-800 z-20 flex-shrink-0">
+      <header className={`bg-[#161b22] border-b border-slate-800 flex-shrink-0 transition-colors ${mobileMoreMenuOpen || desktopResetMenuOpen ? "z-40" : "z-20"}`}>
         {/* Desktop Toolbar (lg and above: spacious single-row layout) */}
         <div className="hidden lg:flex items-center justify-between px-3 sm:px-4 py-2">
           {/* Left: Exit, Title, Active composition name */}
@@ -1725,32 +1787,72 @@ export const BouquetPreviewStudio: React.FC = () => {
             </button>
 
             {/* Reset Menu */}
-            <div className="relative group">
-              <button className="px-2 py-1 text-xs text-slate-400 hover:text-slate-200 rounded-md bg-slate-800/60 hover:bg-slate-700/60 transition cursor-pointer">
+            <div className="relative" ref={desktopResetMenuRef}>
+              <button
+                ref={desktopResetButtonRef}
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setDesktopResetMenuOpen((prev) => !prev);
+                }}
+                aria-expanded={desktopResetMenuOpen}
+                aria-haspopup="true"
+                className={`px-2 py-1 text-xs rounded-md transition cursor-pointer select-none ${
+                  desktopResetMenuOpen
+                    ? "bg-slate-700 text-white"
+                    : "text-slate-400 hover:text-slate-200 bg-slate-800/60 hover:bg-slate-700/60"
+                }`}
+              >
                 Reset ▾
               </button>
-              <div className="absolute right-0 top-full mt-1 hidden group-hover:flex flex-col w-48 py-1 bg-slate-900 border border-slate-700 rounded-md shadow-xl text-xs z-30">
-                <button
-                  onClick={handleResetFlower}
-                  disabled={selectedSlotIndex === null}
-                  className="px-3 py-1.5 text-left text-slate-200 hover:bg-slate-800 disabled:opacity-40"
-                >
-                  Reset Selected Flower
-                </button>
-                <button
-                  onClick={handleResetCombination}
-                  className="px-3 py-1.5 text-left text-slate-200 hover:bg-slate-800"
-                >
-                  Reset This Arrangement
-                </button>
-                <div className="my-1 border-t border-slate-800" />
-                <button
-                  onClick={() => setShowResetAllModal(true)}
-                  className="px-3 py-1.5 text-left text-rose-400 hover:bg-rose-950/40"
-                >
-                  Reset All Arrangements...
-                </button>
-              </div>
+              {desktopResetMenuOpen && (
+                <>
+                  <div
+                    className="fixed inset-0 z-30"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setDesktopResetMenuOpen(false);
+                    }}
+                  />
+                  <div className="absolute right-0 top-full mt-1 flex flex-col w-48 py-1 bg-slate-900 border border-slate-700 rounded-md shadow-xl text-xs z-40">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setDesktopResetMenuOpen(false);
+                        handleResetFlower();
+                      }}
+                      disabled={selectedSlotIndex === null}
+                      className="px-3 py-1.5 text-left text-slate-200 hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
+                    >
+                      Reset Selected Flower
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setDesktopResetMenuOpen(false);
+                        handleResetCombination();
+                      }}
+                      className="px-3 py-1.5 text-left text-slate-200 hover:bg-slate-800 cursor-pointer"
+                    >
+                      Reset This Arrangement
+                    </button>
+                    <div className="my-1 border-t border-slate-800" />
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setDesktopResetMenuOpen(false);
+                        setShowResetAllModal(true);
+                      }}
+                      className="px-3 py-1.5 text-left text-rose-400 hover:bg-rose-950/40 cursor-pointer"
+                    >
+                      Reset All Arrangements...
+                    </button>
+                  </div>
+                </>
+              )}
             </div>
           </div>
         </div>
@@ -1799,12 +1901,15 @@ export const BouquetPreviewStudio: React.FC = () => {
           </div>
 
           {/* Row 2 — Composition Selector & Action Controls */}
-          <div className="flex items-center justify-between px-3 py-1.5 gap-2 overflow-x-auto no-scrollbar min-h-[44px]">
+          <div className="flex items-center justify-between px-2.5 sm:px-3 py-1.5 gap-1.5 sm:gap-2 min-h-[44px] relative overflow-visible z-20">
             {/* Left: Composition selector with full readability */}
-            <div className="flex-1 min-w-[130px] max-w-[210px] flex-shrink-0">
+            <div className="flex-1 min-w-[120px] max-w-[210px] flex-shrink-0">
               <select
                 value={selectedId}
-                onChange={(e) => handleSelectComposition(e.target.value as BouquetCompositionId)}
+                onChange={(e) => {
+                  setMobileMoreMenuOpen(false);
+                  handleSelectComposition(e.target.value as BouquetCompositionId);
+                }}
                 className="w-full px-2.5 py-1.5 text-xs font-medium rounded-lg bg-slate-800 text-slate-200 border border-slate-700 truncate focus:outline-none focus:ring-1 focus:ring-rose-500 cursor-pointer min-h-[38px]"
                 title="Select bouquet composition"
               >
@@ -1862,49 +1967,137 @@ export const BouquetPreviewStudio: React.FC = () => {
                 <span>{isSaving ? "Saving..." : "Save"}</span>
               </button>
 
-              {/* Compact More / Reset Dropdown */}
-              <div className="relative group">
+              {/* Compact More / Bouquet Actions Dropdown */}
+              <div className="relative" ref={mobileMoreMenuRef}>
                 <button
-                  title="Reset and file options"
-                  className="px-2 py-1.5 min-h-[38px] min-w-[34px] flex items-center justify-center text-xs text-slate-400 hover:text-slate-200 rounded-lg bg-slate-800/80 hover:bg-slate-700 border border-slate-700/60 transition cursor-pointer"
+                  ref={mobileMoreButtonRef}
+                  type="button"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setMobileMoreMenuOpen((prev) => !prev);
+                  }}
+                  aria-expanded={mobileMoreMenuOpen}
+                  aria-haspopup="true"
+                  aria-label="More bouquet actions and options"
+                  title="More bouquet options"
+                  className={`px-2.5 py-1.5 min-h-[38px] min-w-[38px] flex items-center justify-center text-sm font-bold rounded-lg border transition cursor-pointer select-none active:scale-95 touch-manipulation ${
+                    mobileMoreMenuOpen
+                      ? "bg-slate-700 text-white border-rose-500/80 ring-2 ring-rose-500/30"
+                      : "bg-slate-800/90 hover:bg-slate-700 text-slate-300 hover:text-white border-slate-700/70 active:bg-slate-600"
+                  }`}
                 >
                   ⋮
                 </button>
-                <div className="absolute right-0 top-full mt-1 hidden group-hover:flex flex-col w-48 py-1 bg-slate-900 border border-slate-700 rounded-lg shadow-xl text-xs z-30">
-                  <button
-                    onClick={handleResetFlower}
-                    disabled={selectedSlotIndex === null}
-                    className="px-3 py-2 text-left text-slate-200 hover:bg-slate-800 disabled:opacity-40"
-                  >
-                    ↺ Reset Selected Flower
-                  </button>
-                  <button
-                    onClick={handleResetCombination}
-                    className="px-3 py-2 text-left text-slate-200 hover:bg-slate-800"
-                  >
-                    ↺ Reset Arrangement
-                  </button>
-                  <div className="my-1 border-t border-slate-800" />
-                  <button
-                    onClick={() => setShowResetAllModal(true)}
-                    className="px-3 py-2 text-left text-rose-400 hover:bg-rose-950/40"
-                  >
-                    ⚠️ Reset All Arrangements...
-                  </button>
-                  <div className="my-1 border-t border-slate-800" />
-                  <button
-                    onClick={handleExportJSON}
-                    className="px-3 py-2 text-left text-slate-300 hover:bg-slate-800"
-                  >
-                    📥 Export JSON
-                  </button>
-                  <button
-                    onClick={() => fileInputRef.current?.click()}
-                    className="px-3 py-2 text-left text-slate-300 hover:bg-slate-800"
-                  >
-                    📤 Import JSON...
-                  </button>
-                </div>
+
+                {mobileMoreMenuOpen && (
+                  <>
+                    {/* Fixed full-screen backdrop to handle taps outside the menu */}
+                    <div
+                      className="fixed inset-0 z-40 bg-black/25 backdrop-blur-[0.5px]"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setMobileMoreMenuOpen(false);
+                      }}
+                      onTouchStart={(e) => {
+                        e.stopPropagation();
+                        setMobileMoreMenuOpen(false);
+                      }}
+                      aria-hidden="true"
+                    />
+
+                    {/* Dropdown Menu */}
+                    <div
+                      className="absolute right-0 top-full mt-1.5 z-50 flex flex-col w-56 py-1.5 bg-slate-900/95 border border-slate-700/80 rounded-xl shadow-2xl backdrop-blur-md text-xs ring-1 ring-white/10"
+                      role="menu"
+                      aria-orientation="vertical"
+                    >
+                      <div className="px-3 py-1.5 border-b border-slate-800 text-[10px] font-semibold uppercase tracking-wider text-slate-400 select-none">
+                        Bouquet Actions
+                      </div>
+
+                      {/* 1. Reset Selected Flower */}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setMobileMoreMenuOpen(false);
+                          handleResetFlower();
+                        }}
+                        disabled={selectedSlotIndex === null}
+                        className="w-full px-3 py-2 text-left text-slate-200 hover:bg-slate-800 active:bg-slate-700 disabled:opacity-40 flex items-center gap-2 cursor-pointer transition touch-manipulation"
+                        role="menuitem"
+                      >
+                        <span className="text-sm">↺</span>
+                        <span>Reset Selected Flower</span>
+                      </button>
+
+                      {/* 2. Reset Arrangement */}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setMobileMoreMenuOpen(false);
+                          handleResetCombination();
+                        }}
+                        className="w-full px-3 py-2 text-left text-slate-200 hover:bg-slate-800 active:bg-slate-700 flex items-center gap-2 cursor-pointer transition touch-manipulation"
+                        role="menuitem"
+                      >
+                        <span className="text-sm">↺</span>
+                        <span>Reset Arrangement</span>
+                      </button>
+
+                      <div className="my-1 border-t border-slate-800" />
+
+                      {/* 3. Export JSON */}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setMobileMoreMenuOpen(false);
+                          handleExportJSON();
+                        }}
+                        className="w-full px-3 py-2 text-left text-slate-200 hover:bg-slate-800 active:bg-slate-700 flex items-center gap-2 cursor-pointer transition touch-manipulation"
+                        role="menuitem"
+                      >
+                        <span className="text-sm">📥</span>
+                        <span className="font-medium text-emerald-300">Export All 10 (JSON)</span>
+                      </button>
+
+                      {/* 4. Import JSON */}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setMobileMoreMenuOpen(false);
+                          fileInputRef.current?.click();
+                        }}
+                        className="w-full px-3 py-2 text-left text-slate-200 hover:bg-slate-800 active:bg-slate-700 flex items-center gap-2 cursor-pointer transition touch-manipulation"
+                        role="menuitem"
+                      >
+                        <span className="text-sm">📤</span>
+                        <span className="font-medium text-sky-300">Import Bouquet JSON...</span>
+                      </button>
+
+                      <div className="my-1 border-t border-slate-800" />
+
+                      {/* 5. Reset All Arrangements */}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setMobileMoreMenuOpen(false);
+                          setShowResetAllModal(true);
+                        }}
+                        className="w-full px-3 py-2 text-left text-rose-400 hover:bg-rose-950/40 active:bg-rose-900/50 flex items-center gap-2 cursor-pointer transition touch-manipulation"
+                        role="menuitem"
+                      >
+                        <span className="text-sm">⚠️</span>
+                        <span>Reset All Arrangements...</span>
+                      </button>
+                    </div>
+                  </>
+                )}
               </div>
             </div>
           </div>
@@ -2957,6 +3150,24 @@ export const BouquetPreviewStudio: React.FC = () => {
                       <span>👁️</span>
                       <span>Open in Standalone 3D Viewer</span>
                     </button>
+                    <div className="grid grid-cols-2 gap-2 pt-1 border-t border-slate-800/80">
+                      <button
+                        type="button"
+                        onClick={handleExportJSON}
+                        className="py-2 px-2.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white border border-slate-700 active:scale-95 transition flex items-center justify-center gap-1.5 cursor-pointer touch-manipulation"
+                      >
+                        <span>📥</span>
+                        <span>Export JSON</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => fileInputRef.current?.click()}
+                        className="py-2 px-2.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white border border-slate-700 active:scale-95 transition flex items-center justify-center gap-1.5 cursor-pointer touch-manipulation"
+                      >
+                        <span>📤</span>
+                        <span>Import JSON</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
               )}

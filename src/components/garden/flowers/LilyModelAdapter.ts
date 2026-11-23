@@ -7,6 +7,7 @@ import {
   srgbToLinear,
   midrib,
   interpMidrib,
+  MidribResult,
   getSharpDotTexture,
   getSoftGlowTexture,
 } from "./baseUtils";
@@ -37,6 +38,14 @@ export class LilyModelAdapter implements FlowerModel {
   private readonly gx = lilyumData.gx;
   private readonly gy = lilyumData.gy;
   private readonly HS = lilyumData.HS;
+
+  // Reusable scratch buffers and objects to eliminate per-frame allocations in preview mode
+  private midribResult: MidribResult = {
+    us: new Float32Array(41),
+    r: new Float32Array(41),
+    h: new Float32Array(41),
+  };
+  private interpResult = { r: 0, h: 0 };
 
   constructor(options?: { isGardenScene?: boolean; bloomScale?: number }) {
     this.isGardenScene = options?.isGardenScene ?? true;
@@ -79,7 +88,7 @@ export class LilyModelAdapter implements FlowerModel {
         map: getSoftGlowTexture(),
         vertexColors: true,
         transparent: true,
-        opacity: 0.22,
+        opacity: 0.14,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       });
@@ -205,7 +214,7 @@ export class LilyModelAdapter implements FlowerModel {
     for (const lf of leaves) {
       if (lf.s0 < 0.45) continue;
       const L = lf.L;
-      const { r: rArr, h: hArr } = midrib(L, 0.85, 1.1);
+      const { r: rArr, h: hArr } = midrib(L, 0.85, 1.1, 40, this.midribResult);
       const bx = this.stemX(lf.s0, 0);
       const by = this.stemY(lf.s0);
 
@@ -217,7 +226,9 @@ export class LilyModelAdapter implements FlowerModel {
       for (let i = 0; i < lf.u.length; i++) {
         const u = lf.u[i];
         const v = lf.v[i];
-        const { r: rr, h: hh } = interpMidrib(u, rArr, hArr);
+        interpMidrib(u, rArr, hArr, 40, this.interpResult);
+        const rr = this.interpResult.r;
+        const hh = this.interpResult.h;
 
         const wid = 15 * this.S * lf.prof[i];
         const radDist = rr + v * wid * 0.35;
@@ -234,14 +245,16 @@ export class LilyModelAdapter implements FlowerModel {
       const Ls = p.L * this.bloomScale;
       const a0 = p.ao;
       const curl = p.curl;
-      const { r: rArr, h: hArr } = midrib(Ls, a0, curl);
+      const { r: rArr, h: hArr } = midrib(Ls, a0, curl, 40, this.midribResult);
 
       for (let i = 0; i < p.pu.length; i++) {
         if (!p.keep[i]) continue;
         const pu = p.pu[i];
         const pv = p.pv[i];
         const pr = p.prof[i];
-        const { r: rr, h: hh } = interpMidrib(pu, rArr, hArr);
+        interpMidrib(pu, rArr, hArr, 40, this.interpResult);
+        const rr = this.interpResult.r;
+        const hh = this.interpResult.h;
 
         const wid = p.Wm * pr * this.bloomScale;
         const ph = p.phi;
@@ -273,13 +286,15 @@ export class LilyModelAdapter implements FlowerModel {
     const stam = lilyumData.stam;
     for (const sdat of stam) {
       const Ls = 145 * this.S * this.bloomScale;
-      const { r: rArr, h: hArr } = midrib(Ls, 0.75, 0.65);
+      const { r: rArr, h: hArr } = midrib(Ls, 0.75, 0.65, 40, this.midribResult);
       const ph = sdat.phi;
 
       // Filament points in true 3D
       for (let i = 0; i < sdat.jit.length; i++) {
         const u = (i + 0.5) / sdat.jit.length;
-        const { r: rr, h: hh } = interpMidrib(u, rArr, hArr);
+        interpMidrib(u, rArr, hArr, 40, this.interpResult);
+        const rr = this.interpResult.r;
+        const hh = this.interpResult.h;
 
         const X = rr * Math.cos(ph);
         const Z = rr * Math.sin(ph);
@@ -379,6 +394,13 @@ export class LilyModelAdapter implements FlowerModel {
     if (this.engine) {
       this.engine.setViewport(w, h, centerY);
     }
+  }
+
+  getHeadPosition(): { x: number; y: number; z: number } {
+    if (this.engine) {
+      return this.engine.getHeadPosition();
+    }
+    return { x: 0, y: -29.6, z: 0 };
   }
 
   dispose(): void {

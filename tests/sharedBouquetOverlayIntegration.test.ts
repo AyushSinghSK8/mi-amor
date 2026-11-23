@@ -113,7 +113,7 @@ console.log("── Test Group 1: First Contribution Creating the Bouquet ──
 }
 
 // ============================================================================
-// Test 2: Multiple Alternating Contributions From Both Participants
+// Test 2: Multiple Independent Contributions From Both Participants
 // ============================================================================
 console.log("\n── Test Group 2: Multiple Alternating Contributions ──");
 {
@@ -124,15 +124,17 @@ console.log("\n── Test Group 2: Multiple Alternating Contributions ──");
   const res1 = localManager.contribute("lily");
   remoteManager.processIncomingMessage(res1.message);
 
-  assert(localManager.getState().contributions.length === 1, "Local has 1 flower (Lily)");
-  assert(remoteManager.getState().contributions.length === 1, "Remote has 1 flower (Lily)");
+  assert(localManager.getLocalState().contributions.length === 1, "Local has 1 flower (Lily)");
+  assert(remoteManager.getRemoteState("local-user")?.contributions.length === 1, "Remote has 1 flower (Lily)");
 
   // Step 2: Remote offers Rose
   const res2 = remoteManager.contribute("rose");
   localManager.processIncomingMessage(res2.message);
 
-  assert(localManager.getState().contributions.length === 2, "Local has 2 flowers (Lily, Rose)");
-  assert(remoteManager.getState().contributions.length === 2, "Remote has 2 flowers (Lily, Rose)");
+  assert(localManager.getLocalState().contributions.length === 1, "Local local bouquet retains 1 flower (Lily)");
+  assert(localManager.getRemoteState("remote-partner")?.contributions.length === 1, "Local remote bouquet receives 1 flower (Rose)");
+  assert(remoteManager.getLocalState().contributions.length === 1, "Remote local bouquet has 1 flower (Rose)");
+  assert(remoteManager.getRemoteState("local-user")?.contributions.length === 1, "Remote remote bouquet retains 1 flower (Lily)");
 
   // Step 3: Local offers Tulip
   const res3 = localManager.contribute("tulip");
@@ -142,20 +144,20 @@ console.log("\n── Test Group 2: Multiple Alternating Contributions ──");
   const res4 = remoteManager.contribute("daisy");
   localManager.processIncomingMessage(res4.message);
 
-  const localState = localManager.getState();
-  const remoteState = remoteManager.getState();
+  const localState = localManager.getLocalState();
+  const remoteState = remoteManager.getLocalState();
 
-  assert(localState.contributions.length === 4, "Local bouquet contains all 4 flowers");
-  assert(remoteState.contributions.length === 4, "Remote bouquet contains all 4 flowers");
+  assert(localState.contributions.length === 2, "Local bouquet contains 2 flowers (Lily, Tulip)");
+  assert(remoteState.contributions.length === 2, "Remote bouquet contains 2 flowers (Rose, Daisy)");
 
   const speciesLocal = localState.contributions.map((c) => c.flower).join(",");
   const speciesRemote = remoteState.contributions.map((c) => c.flower).join(",");
-  assert(speciesLocal === "lily,rose,tulip,daisy", "Order of contributed flower species matches exactly");
-  assert(speciesLocal === speciesRemote, "Both participants have identical flower species sequence");
+  assert(speciesLocal === "lily,tulip", "Order of local bouquet flower species matches exactly");
+  assert(speciesRemote === "rose,daisy", "Order of remote bouquet flower species matches exactly");
 }
 
 // ============================================================================
-// Test 3: Bouquet Holder Changing Between Participants (Single Bouquet)
+// Test 3: Independent Participant-Owned Bouquets & Panel Routing
 // ============================================================================
 console.log("\n── Test Group 3: Holder Handoff & Single Bouquet Invariant ──");
 {
@@ -167,40 +169,37 @@ console.log("\n── Test Group 3: Holder Handoff & Single Bouquet Invariant �
   remoteManager.processIncomingMessage(resA.message);
 
   assert(localManager.isLocalHolder(), "Alice is holder on Alice's device");
-  assert(remoteManager.getState().holderId === "alice", "Alice is holder on Bob's device");
+  assert(remoteManager.isRemoteHolder("alice"), "Alice is remote bouquet holder on Bob's device");
 
-  // Check panel routing on Alice's device
-  let aliceState = localManager.getState();
-  let aliceLocalHolds = aliceState.contributions.length > 0 && localManager.isLocalHolder();
-  let aliceRemoteHolds = aliceState.contributions.length > 0 && !localManager.isLocalHolder();
+  // Check panel routing on Alice's device: Alice sees her local bouquet
+  let aliceLocalHolds = localManager.isLocalHolder();
+  let aliceRemoteHolds = localManager.isRemoteHolder("bob");
   assert(aliceLocalHolds && !aliceRemoteHolds, "On Alice's screen: Local panel renders bouquet, Remote panel does not");
 
-  // Check panel routing on Bob's device
-  let bobState = remoteManager.getState();
-  let bobLocalHolds = bobState.contributions.length > 0 && remoteManager.isLocalHolder();
-  let bobRemoteHolds = bobState.contributions.length > 0 && !remoteManager.isLocalHolder();
+  // Check panel routing on Bob's device: Bob sees Alice's remote bouquet
+  let bobLocalHolds = remoteManager.isLocalHolder();
+  let bobRemoteHolds = remoteManager.isRemoteHolder("alice");
   assert(!bobLocalHolds && bobRemoteHolds, "On Bob's screen: Remote panel (Alice) renders bouquet, Local panel does not");
 
-  // Now Bob offers flower -> Bouquet transfers to Bob!
+  // Now Bob independently offers flower -> Bob has his OWN bouquet!
   const resB = remoteManager.contribute("rose");
   localManager.processIncomingMessage(resB.message);
 
-  assert(!localManager.isLocalHolder(), "Alice is NO LONGER holder on Alice's device");
-  assert(remoteManager.isLocalHolder(), "Bob is now holder on Bob's device");
+  assert(localManager.isLocalHolder(), "Alice STILL is local holder of her bouquet on Alice's device");
+  assert(remoteManager.isLocalHolder(), "Bob is now local holder of his bouquet on Bob's device");
 
-  // Check panel routing after transfer:
-  aliceState = localManager.getState();
-  aliceLocalHolds = aliceState.contributions.length > 0 && localManager.isLocalHolder();
-  aliceRemoteHolds = aliceState.contributions.length > 0 && !localManager.isLocalHolder();
-  assert(!aliceLocalHolds && aliceRemoteHolds, "On Alice's screen: bouquet moved to Remote panel (Bob)");
+  // Check panel routing after Bob contributes: BOTH panels render bouquets simultaneously!
+  aliceLocalHolds = localManager.isLocalHolder();
+  aliceRemoteHolds = localManager.isRemoteHolder("bob");
+  assert(aliceLocalHolds && aliceRemoteHolds, "On Alice's screen: BOTH Local (Alice) and Remote (Bob) panels render bouquets simultaneously!");
 
-  bobState = remoteManager.getState();
-  bobLocalHolds = bobState.contributions.length > 0 && remoteManager.isLocalHolder();
-  bobRemoteHolds = bobState.contributions.length > 0 && !remoteManager.isLocalHolder();
-  assert(bobLocalHolds && !bobRemoteHolds, "On Bob's screen: bouquet moved to Local panel (Bob)");
+  bobLocalHolds = remoteManager.isLocalHolder();
+  bobRemoteHolds = remoteManager.isRemoteHolder("alice");
+  assert(bobLocalHolds && bobRemoteHolds, "On Bob's screen: BOTH Local (Bob) and Remote (Alice) panels render bouquets simultaneously!");
 
-  // Verify single bouquet invariant: never two bouquets
-  assert(aliceState.holderId === bobState.holderId, "Both devices agree on the EXACT SAME single holder");
+  // Verify participant-owned invariant: independent ownership
+  assert(localManager.getLocalState().ownerId === "alice", "Alice owns her local bouquet");
+  assert(remoteManager.getLocalState().ownerId === "bob", "Bob owns his local bouquet");
 }
 
 // ============================================================================
@@ -278,7 +277,7 @@ console.log("\n── Test Group 6: Duplicate & Simultaneous Contributions ─�
   const base = alice.contribute("daisy");
   bob.processIncomingMessage(base.message);
 
-  // Simultaneous contributions: both contribute order 1 at the same split-second
+  // Simultaneous contributions: Alice adds lily to her bouquet, Bob adds rose to his bouquet
   const resAlice = alice.contribute("lily");
   const resBob = bob.contribute("rose");
 
@@ -290,13 +289,13 @@ console.log("\n── Test Group 6: Duplicate & Simultaneous Contributions ─�
   alice.processIncomingMessage(resBob.message);
   bob.processIncomingMessage(resAlice.message);
 
-  assert(alice.getState().contributions.length === 3, "Alice preserved all 3 contributions without duplicates");
-  assert(bob.getState().contributions.length === 3, "Bob preserved all 3 contributions without duplicates");
+  assert(alice.getLocalState().contributions.length === 2, "Alice preserved her 2 contributions without duplicates");
+  assert(bob.getLocalState().contributions.length === 1, "Bob preserved his 1 contribution without duplicates");
+  assert(alice.getRemoteState("bob")?.contributions.length === 1, "Alice sees Bob's 1 contribution without duplicates");
+  assert(bob.getRemoteState("alice")?.contributions.length === 2, "Bob sees Alice's 2 contributions without duplicates");
 
-  const aIds = alice.getState().contributions.map((c) => c.id).join(",");
-  const bIds = bob.getState().contributions.map((c) => c.id).join(",");
-  assert(aIds === bIds, "Both peers reached identical deterministic ordering");
-  assert(alice.getState().holderId === bob.getState().holderId, "Both peers agree on identical bouquet holder");
+  assert(alice.isLocalHolder() && alice.isRemoteHolder("bob"), "Alice sees both bouquets simultaneously");
+  assert(bob.isLocalHolder() && bob.isRemoteHolder("alice"), "Bob sees both bouquets simultaneously");
 }
 
 // ============================================================================

@@ -29,17 +29,25 @@ export type TwoHandGestureState =
   | "COOLDOWN";
 
 export interface TwoHandDetectorConfig {
-  /** Combined distance threshold to enter proximity (normalized coords, default 0.12) */
+  /** Combined distance threshold to enter proximity (normalized coords, default 0.22) */
   entryThreshold?: number;
-  /** Combined distance threshold to release proximity (normalized coords, default 0.18) */
+  /** Combined distance threshold to release proximity (normalized coords, default 0.30) */
   releaseThreshold?: number;
-  /** Maximum allowable palm-to-palm distance on entry (default 0.14) */
+  /** Maximum allowable palm-to-palm distance on entry (default 0.25) */
   maxPalmDist?: number;
-  /** Maximum allowable wrist-to-wrist distance on entry (default 0.15) */
+  /** Maximum allowable wrist-to-wrist distance on entry (default 0.28) */
   maxWristDist?: number;
+  /** Minimum allowable palm separation to reject single-hand duplicate detections (default 0.032) */
+  minPalmSeparation?: number;
+  /** Minimum allowable wrist separation to reject single-hand duplicate detections (default 0.028) */
+  minWristSeparation?: number;
+  /** Maximum allowable vertical offset between palms (default 0.20) */
+  maxVerticalOffset?: number;
+  /** Maximum lateral normal X allowed before hand is classified as sideways (default 0.92) */
+  maxLateralRoll?: number;
   /** Number of consecutive proximity frames required before triggering (default 3) */
   minHoldFrames?: number;
-  /** Cooldown in milliseconds after triggering before another trigger is possible (default 1500) */
+  /** Cooldown in milliseconds after triggering before another trigger is possible (default 2000) */
   cooldownMs?: number;
 }
 
@@ -70,6 +78,54 @@ function dist3D(p1: LandmarkPoint, p2: LandmarkPoint): number {
   const dy = p1.y - p2.y;
   const dz = (p1.z ?? 0) - (p2.z ?? 0);
   return Math.hypot(dx, dy, dz);
+}
+
+function normalize3D(v: { x: number; y: number; z: number }): { x: number; y: number; z: number } {
+  const len = Math.hypot(v.x, v.y, v.z);
+  if (len < 1e-6) return { x: 0, y: -1, z: 0 };
+  return { x: v.x / len, y: v.y / len, z: v.z / len };
+}
+
+function crossProduct(
+  u: { x: number; y: number; z: number },
+  v: { x: number; y: number; z: number }
+): { x: number; y: number; z: number } {
+  return {
+    x: u.y * v.z - u.z * v.y,
+    y: u.z * v.x - u.x * v.z,
+    z: u.x * v.y - u.y * v.x,
+  };
+}
+
+function computePalmarNormal(
+  landmarks: LandmarkPoint[],
+  handedness: "Left" | "Right"
+): { x: number; y: number; z: number } {
+  const wrist = landmarks[0] || { x: 0, y: 0, z: 0 };
+  const indexMcp = landmarks[5] || wrist;
+  const middleMcp = landmarks[9] || wrist;
+  const pinkyMcp = landmarks[17] || wrist;
+
+  const vFwd = {
+    x: middleMcp.x - wrist.x,
+    y: middleMcp.y - wrist.y,
+    z: (middleMcp.z ?? 0) - (wrist.z ?? 0),
+  };
+
+  const vAcross =
+    handedness === "Left"
+      ? {
+          x: pinkyMcp.x - indexMcp.x,
+          y: pinkyMcp.y - indexMcp.y,
+          z: (pinkyMcp.z ?? 0) - (indexMcp.z ?? 0),
+        }
+      : {
+          x: indexMcp.x - pinkyMcp.x,
+          y: indexMcp.y - pinkyMcp.y,
+          z: (indexMcp.z ?? 0) - (pinkyMcp.z ?? 0),
+        };
+
+  return normalize3D(crossProduct(vAcross, vFwd));
 }
 
 function computePalmCenter(landmarks: LandmarkPoint[]): LandmarkPoint {
@@ -103,6 +159,7 @@ export class TwoHandGestureDetector {
   private readonly config: Required<TwoHandDetectorConfig>;
   private holdFrames = 0;
   private consecutiveDropFrames = 0;
+  private approachDropFrames = 0;
   private wasInProximity = false;
   private hasTriggeredForCurrentProximity = false;
   private lastTriggerTimestamp = 0;
@@ -112,10 +169,42 @@ export class TwoHandGestureDetector {
     this.config = {
       entryThreshold: config?.entryThreshold ?? 0.220,
       releaseThreshold: config?.releaseThreshold ?? 0.300,
-      maxPalmDist: config?.maxPalmDist ?? 0.240,
+      maxPalmDist: config?.maxPalmDist ?? 0.250,
       maxWristDist: config?.maxWristDist ?? 0.280,
+      minPalmSeparation: config?.minPalmSeparation ?? 0.032,
+      minWristSeparation: config?.minWristSeparation ?? 0.028,
+      maxVerticalOffset: config?.maxVerticalOffset ?? 0.200,
+      maxLateralRoll: config?.maxLateralRoll ?? 0.920,
       minHoldFrames: config?.minHoldFrames ?? 3,
       cooldownMs: config?.cooldownMs ?? 2000,
+    };
+  }
+
+  private rejectGesture(
+    inCooldown: boolean,
+    cooldownRemainingMs: number,
+    effectiveEntry: number,
+    distanceMetrics: TwoHandDistanceMetrics | null,
+    reason: string
+  ): TwoHandGestureStatus {
+    this.holdFrames = 0;
+    this.wasInProximity = false;
+    this.hasTriggeredForCurrentProximity = false;
+
+    return {
+      state: inCooldown ? "COOLDOWN" : "IDLE",
+      isProximityDetected: false,
+      isConfirmed: false,
+      justTriggered: false,
+      holdFrames: 0,
+      minHoldFrames: this.config.minHoldFrames,
+      cooldownRemainingMs,
+      isCooldownActive: inCooldown,
+      distance: distanceMetrics,
+      effectiveEntryThreshold: effectiveEntry,
+      rejectionReason: reason,
+      handIds: this.activeHandIds,
+      anchorPoint: null,
     };
   }
 
@@ -141,11 +230,11 @@ export class TwoHandGestureDetector {
 
     // Check if at least 2 hands are detected
     if (!result.hands || result.hands.length < 2) {
-      // Allow brief tracking dropout grace period (up to 2 frames ~70-100ms) when hands cup or occlude
-      if (this.wasInProximity && this.consecutiveDropFrames < 2) {
+      // Allow brief tracking dropout grace period (up to 3 frames ~100ms) when hands cup or occlude
+      if (this.wasInProximity && this.consecutiveDropFrames < 3) {
         this.consecutiveDropFrames++;
         return {
-          state: inCooldown ? "COOLDOWN" : (this.holdFrames >= this.config.minHoldFrames ? "HOLDING" : "APPROACHING"),
+          state: this.holdFrames >= this.config.minHoldFrames ? "HOLDING" : (inCooldown ? "COOLDOWN" : "APPROACHING"),
           isProximityDetected: true,
           isConfirmed: this.holdFrames >= this.config.minHoldFrames,
           justTriggered: false,
@@ -250,6 +339,176 @@ export class TwoHandGestureDetector {
       combinedDist,
     };
 
+    // 1. Minimum physical separation to reject single-hand duplicate detections
+    const thumbA = handA.landmarks[4] || wristA;
+    const thumbB = handB.landmarks[4] || wristB;
+    const thumbDist = dist3D(thumbA, thumbB);
+    const indexA = handA.landmarks[8] || wristA;
+    const indexB = handB.landmarks[8] || wristB;
+    const indexDist = dist3D(indexA, indexB);
+
+    const isSingleHandDuplicate =
+      palmDist < this.config.minPalmSeparation ||
+      wristDist < this.config.minWristSeparation ||
+      (thumbDist < 0.035 && indexDist < 0.035 && palmDist < 0.040);
+
+    if (isSingleHandDuplicate) {
+      return this.rejectGesture(
+        inCooldown,
+        cooldownRemainingMs,
+        effectiveEntry,
+        distanceMetrics,
+        `single hand duplicate detection (palmDist: ${palmDist.toFixed(3)}, wristDist: ${wristDist.toFixed(3)})`
+      );
+    }
+
+    // 2. Handedness & Cupped Pair Validation
+    // A genuine two-hand offering gesture requires opposing hands cupped together.
+    // If MediaPipe labels both as 'Right' or both as 'Left' (frequent swap during cupping),
+    // we evaluate both reported and spatial handedness.
+    const handednessA = handA.stabilizedHandedness || handA.handedness;
+    const handednessB = handB.stabilizedHandedness || handB.handedness;
+
+    let effHandednessA: "Left" | "Right" = handednessA === "Left" ? "Left" : "Right";
+    let effHandednessB: "Left" | "Right" = handednessB === "Left" ? "Left" : "Right";
+    if (handednessA && handednessB && handednessA === handednessB) {
+      effHandednessA = palmA.x <= palmB.x ? "Left" : "Right";
+      effHandednessB = palmA.x <= palmB.x ? "Right" : "Left";
+    }
+
+    // Anatomical invariant for palms facing upward towards ceiling/camera:
+    // Left hand index knuckle (5) is inside (towards right, x >= pinky.x - 0.02)
+    // Right hand index knuckle (5) is inside (towards left, x <= pinky.x + 0.02)
+    const leftHand = palmA.x <= palmB.x ? handA : handB;
+    const rightHand = palmA.x <= palmB.x ? handB : handA;
+    const leftIndex = leftHand.landmarks[5] || leftHand.landmarks[0];
+    const leftPinky = leftHand.landmarks[17] || leftHand.landmarks[0];
+    const rightIndex = rightHand.landmarks[5] || rightHand.landmarks[0];
+    const rightPinky = rightHand.landmarks[17] || rightHand.landmarks[0];
+
+    const isCeilingFacing =
+      leftIndex.x >= leftPinky.x - 0.02 &&
+      rightIndex.x <= rightPinky.x + 0.02;
+
+    // Check if hands form an opposing inward cup (normals tilted towards each other)
+    const normA_orig = computePalmarNormal(handA.landmarks, handednessA === "Left" ? "Left" : "Right");
+    const normB_orig = computePalmarNormal(handB.landmarks, handednessB === "Left" ? "Left" : "Right");
+    const normA_spatial = computePalmarNormal(handA.landmarks, effHandednessA);
+    const normB_spatial = computePalmarNormal(handB.landmarks, effHandednessB);
+
+    const isOpposingOrig =
+      (normA_orig.x * normB_orig.x) < -0.05 ||
+      (Math.abs(palmA.x - palmB.x) > 0.03 && normA_orig.x !== 0 && normB_orig.x !== 0 && (normA_orig.x * normB_orig.x) <= 0);
+    const isOpposingSpatial =
+      (normA_spatial.x * normB_spatial.x) < -0.05 ||
+      (Math.abs(palmA.x - palmB.x) > 0.03 && normA_spatial.x !== 0 && normB_spatial.x !== 0 && (normA_spatial.x * normB_spatial.x) <= 0);
+
+    const isOpposingCup = isOpposingOrig || isOpposingSpatial;
+
+    // Reject same-handedness detections unless they form an opposing cup or ceiling-facing pair
+    if (handednessA && handednessB && handednessA === handednessB && !isOpposingCup && !isCeilingFacing) {
+      return this.rejectGesture(
+        inCooldown,
+        cooldownRemainingMs,
+        effectiveEntry,
+        distanceMetrics,
+        `same handedness detected (${handednessA} + ${handednessB})`
+      );
+    }
+
+    // 3. Directional & Vertical Symmetry Validation
+    // Both hands must point generally forward/upward (middleMcp above or level with wrist, not pointing down)
+    const vFwdAy = handA.landmarks[9].y - wristA.y;
+    const vFwdBy = handB.landmarks[9].y - wristB.y;
+    const vFwdAz = (handA.landmarks[9].z ?? 0) - (wristA.z ?? 0);
+    const vFwdBz = (handB.landmarks[9].z ?? 0) - (wristB.z ?? 0);
+
+    // Allow natural perspective foreshortening when palms are facing ceiling or projecting forward towards camera
+    const isProjectingForward = vFwdAz < -0.03 && vFwdBz < -0.03;
+    const isCeilingOffering = isCeilingFacing && (normA_spatial.y <= 0.15 || normA_orig.y <= 0.15);
+    const maxFwdY = isCeilingOffering || isProjectingForward ? 0.22 : 0.08;
+
+    if (vFwdAy > maxFwdY || vFwdBy > maxFwdY) {
+      return this.rejectGesture(
+        inCooldown,
+        cooldownRemainingMs,
+        effectiveEntry,
+        distanceMetrics,
+        "hands pointing downward"
+      );
+    }
+
+    // Vertical symmetry: hands must be held at approximately the same height
+    const verticalOffset = Math.abs(palmA.y - palmB.y);
+    if (verticalOffset > this.config.maxVerticalOffset) {
+      return this.rejectGesture(
+        inCooldown,
+        cooldownRemainingMs,
+        effectiveEntry,
+        distanceMetrics,
+        `asymmetric hand height (offset: ${verticalOffset.toFixed(2)})`
+      );
+    }
+
+    // 4. Palmar Surface Orientation Validation
+    // Select best normal candidate between original and spatial handedness
+    let normalA = normA_spatial.y <= normA_orig.y ? normA_spatial : normA_orig;
+    let normalB = normB_spatial.y <= normB_orig.y ? normB_spatial : normB_orig;
+
+    // If a normal is pointing backwards/downward due to MediaPipe handedness swap, test opposite chirality
+    if (normalA.y > 0.25 && (normalA.z > 0.15 || Math.abs(normalA.x) < 0.3 || isCeilingFacing)) {
+      const altA = computePalmarNormal(handA.landmarks, effHandednessA === "Left" ? "Right" : "Left");
+      if (altA.y <= 0.25 || altA.y < normalA.y) {
+        normalA = altA;
+      }
+    }
+    if (normalB.y > 0.25 && (normalB.z > 0.15 || Math.abs(normalB.x) < 0.3 || isCeilingFacing)) {
+      const altB = computePalmarNormal(handB.landmarks, effHandednessB === "Left" ? "Right" : "Left");
+      if (altB.y <= 0.25 || altB.y < normalB.y) {
+        normalB = altB;
+      }
+    }
+
+    // Reject palms facing downward towards desk/lap (normal.y > 0.28)
+    if (normalA.y > 0.28 || normalB.y > 0.28) {
+      return this.rejectGesture(
+        inCooldown,
+        cooldownRemainingMs,
+        effectiveEntry,
+        distanceMetrics,
+        "palm facing downward"
+      );
+    }
+
+    // In legitimate cupped hands, palms angle inward at 45°-60° towards each other (opposing X components)
+    const opposingCup = isOpposingCup || (normalA.x * normalB.x) < 0;
+
+    // Reject hands turned sideways toward camera (knife-edge karate chop without an opposing cupped partner)
+    const isSidewaysA = Math.abs(normalA.x) >= this.config.maxLateralRoll && normalA.y > -0.15 && !opposingCup && !isCeilingFacing;
+    const isSidewaysB = Math.abs(normalB.x) >= this.config.maxLateralRoll && normalB.y > -0.15 && !opposingCup && !isCeilingFacing;
+    if (isSidewaysA || isSidewaysB) {
+      return this.rejectGesture(
+        inCooldown,
+        cooldownRemainingMs,
+        effectiveEntry,
+        distanceMetrics,
+        "hand turned sideways toward camera"
+      );
+    }
+
+    // Presentation Arc check: palms must face generally upward towards ceiling (ny <= 0.20) or towards camera (nz <= 0.15 or opposing cup)
+    const isOrientedA = normalA.y <= 0.20 || normalA.z <= 0.15 || opposingCup || isCeilingFacing;
+    const isOrientedB = normalB.y <= 0.20 || normalB.z <= 0.15 || opposingCup || isCeilingFacing;
+    if (!isOrientedA || !isOrientedB) {
+      return this.rejectGesture(
+        inCooldown,
+        cooldownRemainingMs,
+        effectiveEntry,
+        distanceMetrics,
+        "palms not in upward/presenting offering orientation"
+      );
+    }
+
     // Calculate normalized 3D midpoint between the two palms for bouquet anchoring
     const anchorPoint: LandmarkPoint = {
       x: (palmA.x + palmB.x) / 2,
@@ -278,6 +537,7 @@ export class TwoHandGestureDetector {
 
     if (isCurrentlyInProximity) {
       this.wasInProximity = true;
+      this.approachDropFrames = 0;
       this.holdFrames++;
 
       const isConfirmed = this.holdFrames >= this.config.minHoldFrames;
@@ -289,6 +549,8 @@ export class TwoHandGestureDetector {
           this.hasTriggeredForCurrentProximity = true;
           this.lastTriggerTimestamp = timestampMs;
           state = "TRIGGERED";
+        } else if (this.hasTriggeredForCurrentProximity) {
+          state = "HOLDING";
         } else if (inCooldown) {
           state = "COOLDOWN";
         } else {
@@ -323,8 +585,30 @@ export class TwoHandGestureDetector {
         anchorPoint,
       };
     } else {
+      // Allow momentary single-frame distance dip during approaching ONLY if hands remain nearby (jitter, not full separation)
+      const isNearbyJitter = combinedDist <= effectiveRelease * 1.35 && palmDist <= (effectiveRelease + 0.12);
+      if (this.wasInProximity && this.holdFrames > 0 && this.approachDropFrames < 1 && isNearbyJitter) {
+        this.approachDropFrames++;
+        return {
+          state: inCooldown ? "COOLDOWN" : "APPROACHING",
+          isProximityDetected: true,
+          isConfirmed: false,
+          justTriggered: false,
+          holdFrames: this.holdFrames,
+          minHoldFrames: this.config.minHoldFrames,
+          cooldownRemainingMs,
+          isCooldownActive: inCooldown,
+          distance: distanceMetrics,
+          effectiveEntryThreshold: effectiveEntry,
+          rejectionReason: `momentary approach jitter grace (${this.holdFrames}/${this.config.minHoldFrames}f)`,
+          handIds: this.activeHandIds,
+          anchorPoint,
+        };
+      }
+
       // Proximity broken or released: reset hold counter and re-arm trigger
       this.holdFrames = 0;
+      this.approachDropFrames = 0;
       this.wasInProximity = false;
       this.hasTriggeredForCurrentProximity = false;
       state = inCooldown ? "COOLDOWN" : "IDLE";
@@ -364,6 +648,7 @@ export class TwoHandGestureDetector {
   public reset(): void {
     this.holdFrames = 0;
     this.consecutiveDropFrames = 0;
+    this.approachDropFrames = 0;
     this.wasInProximity = false;
     this.hasTriggeredForCurrentProximity = false;
     this.lastTriggerTimestamp = 0;

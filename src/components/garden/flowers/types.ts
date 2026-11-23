@@ -41,6 +41,12 @@ export interface FlowerModel {
   setBloomScale?(scale: number): void;
 
   /**
+   * Optional query for dynamic flower-head world position (in canonical Three.js world space).
+   * Used for ambient flower illumination tracking.
+   */
+  getHeadPosition?(): { x: number; y: number; z: number };
+
+  /**
    * Clean up WebGL resources (geometries, materials).
    */
   dispose(): void;

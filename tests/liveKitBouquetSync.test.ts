@@ -155,19 +155,22 @@ assert(composerBob.getActiveComposition()?.slots.length === 6, "Bob's composer h
 console.log("\n── Test Group 5: Non-Disruption of Contributions & Holder ──");
 
 // Verify Alice's original contribution was NOT dropped or reset when composition changed
-assert(managerAlice.getState().contributions.length === 1, "Alice retained existing contribution after activation");
-assert(managerBob.getState().contributions.length === 1, "Bob retained existing contribution after activation");
-assert(managerBob.getState().contributions[0].id === c1.id, "Contribution ID preserved identically");
-assert(managerBob.getState().holderId === "alice-id", "Alice remains holder after composition change");
+assert(managerAlice.getLocalState().contributions.length === 1, "Alice retained existing contribution after activation");
+assert(managerBob.getRemoteState("alice-id")?.contributions.length === 1, "Bob retained existing contribution after activation");
+assert(managerBob.getRemoteState("alice-id")?.contributions[0].id === c1.id, "Contribution ID preserved identically");
+assert(managerBob.getRemoteState("alice-id")?.holderId === "alice-id", "Alice remains holder after composition change");
 
-// Bob contributes a Rose
+// Bob independently contributes a Rose to Bob's own bouquet
 const { message: msgContribute2 } = managerBob.contribute("rose", { x: 0.52, y: 0.58 });
 managerAlice.processIncomingMessage(msgContribute2);
 
-assert(managerAlice.getState().contributions.length === 2, "Alice has 2 contributions now");
-assert(managerBob.getState().contributions.length === 2, "Bob has 2 contributions now");
-assert(managerAlice.getState().holderId === "bob-id", "Holder transferred to Bob on Bob's contribution");
-assert(managerBob.getState().holderId === "bob-id", "Bob is acknowledged as active holder on both devices");
+// Participant-owned bouquets: Alice owns Alice's bouquet, Bob owns Bob's bouquet
+assert(managerAlice.getLocalState().contributions.length === 1, "Alice maintains 1 contribution in local bouquet");
+assert(managerBob.getLocalState().contributions.length === 1, "Bob has 1 contribution in local bouquet");
+assert(managerAlice.getRemoteState("bob-id")?.contributions.length === 1, "Alice sees Bob's contribution in remote bouquet");
+assert(managerBob.getRemoteState("alice-id")?.contributions.length === 1, "Bob sees Alice's contribution in remote bouquet");
+assert(managerAlice.getLocalState().holderId === "alice-id", "Alice remains holder of her bouquet");
+assert(managerBob.getLocalState().holderId === "bob-id", "Bob is holder of his own bouquet");
 
 // ── Test Group 6: Dynamic 10-Arrangement Resolution in "All" Mode ──
 console.log("\n── Test Group 6: Dynamic 10-Arrangement Resolution in 'All' Mode ──");
@@ -216,17 +219,17 @@ const reqMsg = managerCharlie.createStateRequest();
 const aliceReply = managerAlice.processIncomingMessage(reqMsg);
 assert(aliceReply.requiresStateSyncReply === true, "Alice flags state sync reply required for newcomer Charlie");
 
-// Alice generates full state snapshot including active composition
+// Alice generates full state snapshot of her local bouquet
 const syncSnapshotMsg = managerAlice.createStateSyncMessage();
 assert(syncSnapshotMsg.stateSnapshot?.activeCompositionMode === "all", "Snapshot contains active composition mode 'all'");
-assert(syncSnapshotMsg.stateSnapshot?.contributions.length === 2, "Snapshot contains all 2 contributions");
+assert(syncSnapshotMsg.stateSnapshot?.contributions.length === 1, "Snapshot contains Alice's contribution");
 
 // Charlie ingests snapshot
 const charlieResult = managerCharlie.processIncomingMessage(syncSnapshotMsg);
 assert(charlieResult.stateChanged === true, "Charlie's state updated from snapshot");
-assert(managerCharlie.getState().contributions.length === 2, "Charlie recovered both contributions");
-assert(managerCharlie.getState().holderId === "bob-id", "Charlie identified Bob as current holder");
-assert(managerCharlie.getState().activeCompositionMode === "all", "Charlie recovered activeCompositionMode 'all'");
+assert(managerCharlie.getRemoteState("alice-id")?.contributions.length === 1, "Charlie recovered Alice's contribution");
+assert(managerCharlie.getRemoteState("alice-id")?.holderId === "alice-id", "Charlie identified Alice as active holder of her bouquet");
+assert(managerCharlie.getRemoteState("alice-id")?.activeCompositionMode === "all", "Charlie recovered activeCompositionMode 'all'");
 
 // ── Test Group 8: Out-of-Order & Duplicate Protection ──
 console.log("\n── Test Group 8: Out-of-Order & Duplicate Protection ──");

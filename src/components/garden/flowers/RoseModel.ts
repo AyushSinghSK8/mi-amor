@@ -6,10 +6,21 @@ import {
   srgbToLinear,
   midrib,
   interpMidrib,
+  MidribResult,
   getSharpDotTexture,
   getSoftGlowTexture,
+  organicHarmonicSway,
+  isReducedMotionPreferred,
+  BOTANICAL_MOTION_PROFILES,
 } from "./baseUtils";
-import { GardenBackdrop } from "./GardenBackdrop";
+import { GardenBackdrop, AddPointFn, AddPointDirectFn } from "./GardenBackdrop";
+
+const ROSE_LEAFLETS = [
+  { offsetU: 1.0, scale: 1.0, angleOff: 0 },
+  { offsetU: 0.6, scale: 0.75, angleOff: 0.4 },
+  { offsetU: 0.6, scale: 0.75, angleOff: -0.4 },
+];
+const ROSE_COLOR_ACCENT = { r: 255, g: 140, b: 180 };
 
 interface RosePetalDef {
   layer: number; // 0 = inner core, 1 = middle-inner, 2 = middle-outer, 3 = guard
@@ -54,11 +65,36 @@ export class RoseModel implements FlowerModel {
 
   private petals: RosePetalDef[] = [];
   private bloomScale = 1.0;
+  private headWorldPos = { x: 0, y: -29.6, z: 0 };
+
+  // Reusable scratch buffers and objects to eliminate per-frame allocations
+  private midribResult: MidribResult = {
+    us: new Float32Array(41),
+    r: new Float32Array(41),
+    h: new Float32Array(41),
+  };
+  private interpResult = { r: 0, h: 0 };
+  private pIdx = 0;
+  private addPointBound: AddPointFn;
+  private addPointDirectBound: AddPointDirectFn;
+  private leafNodes: Array<{ s0: number; side: number; L: number; a0: number }>;
 
   constructor(options?: { isGardenScene?: boolean; bloomScale?: number }) {
     this.isGardenScene = options?.isGardenScene ?? true;
     this.bloomScale = options?.bloomScale ?? 1.0;
     this.group = new THREE.Group();
+
+    this.addPointBound = this.addPoint.bind(this);
+    this.addPointDirectBound = this.addPointDirect.bind(this);
+    this.leafNodes = this.isGardenScene
+      ? [
+        { s0: 0.25, side: -1, L: 85 * this.S, a0: 0.7 },
+        { s0: 0.52, side: 1, L: 95 * this.S, a0: 0.75 },
+      ]
+      : [
+        { s0: 0.72, side: -1, L: 80 * this.S, a0: 0.7 },
+        { s0: 0.82, side: 1, L: 70 * this.S, a0: 0.75 },
+      ];
 
     if (this.isGardenScene) {
       this.backdrop = new GardenBackdrop();
@@ -93,7 +129,7 @@ export class RoseModel implements FlowerModel {
       map: getSoftGlowTexture(),
       vertexColors: true,
       transparent: true,
-      opacity: 0.22,
+      opacity: 0.14, // Calibrated for subtle optical bloom
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
@@ -189,13 +225,71 @@ export class RoseModel implements FlowerModel {
     this.centerY = centerY;
   }
 
-  private stemX(s: number, t: number): number {
-    const sway = this.isGardenScene ? 10 * this.S * Math.sin(0.9 * t) : 0;
+  private stemX(s: number, t: number, motionScale?: number): number {
+    if (!this.isGardenScene) return this.gx + 30 * this.S * Math.sin(2.2 * s);
+    const profile = BOTANICAL_MOTION_PROFILES.rose;
+    const scale = motionScale !== undefined ? motionScale : (isReducedMotionPreferred() ? 0.0 : 1.0);
+    const phaseLag = (1.0 - s) * 0.35;
+    const sway =
+      scale *
+      profile.stemSwayMax *
+      this.S *
+      organicHarmonicSway(t - phaseLag, profile.baseFrequency, profile.phaseOffset);
     return this.gx + 30 * this.S * Math.sin(2.2 * s) + sway * (s * s);
   }
 
-  private stemY(s: number): number {
-    return this.gy - s * this.HS;
+  private stemY(s: number, t?: number, motionScale?: number): number {
+    if (!this.isGardenScene || t === undefined) return this.gy - s * this.HS;
+    const profile = BOTANICAL_MOTION_PROFILES.rose;
+    const scale = motionScale !== undefined ? motionScale : (isReducedMotionPreferred() ? 0.0 : 1.0);
+    const sway =
+      scale *
+      profile.stemSwayMax *
+      this.S *
+      organicHarmonicSway(t, profile.baseFrequency, profile.phaseOffset) *
+      (s * s);
+    const drop = (sway * sway) / (2.0 * Math.max(1.0, this.HS));
+    return this.gy - s * this.HS + drop;
+  }
+
+  private addPoint(
+    x: number,
+    y: number,
+    z: number,
+    r: number,
+    g: number,
+    b: number,
+  ): void {
+    if (this.pIdx >= this.maxParticles) return;
+    const i3 = this.pIdx * 3;
+    this.positions[i3] = x - this.W / 2;
+    this.positions[i3 + 1] = this.H / 2 - y;
+    this.positions[i3 + 2] = z;
+
+    this.colors[i3] = srgbToLinear(r);
+    this.colors[i3 + 1] = srgbToLinear(g);
+    this.colors[i3 + 2] = srgbToLinear(b);
+    this.pIdx++;
+  }
+
+  private addPointDirect(
+    wx: number,
+    wy: number,
+    wz: number,
+    r: number,
+    g: number,
+    b: number,
+  ): void {
+    if (this.pIdx >= this.maxParticles) return;
+    const i3 = this.pIdx * 3;
+    this.positions[i3] = wx;
+    this.positions[i3 + 1] = wy;
+    this.positions[i3 + 2] = wz;
+
+    this.colors[i3] = srgbToLinear(r);
+    this.colors[i3 + 1] = srgbToLinear(g);
+    this.colors[i3 + 2] = srgbToLinear(b);
+    this.pIdx++;
   }
 
   update(timeSeconds: number) {
@@ -204,54 +298,21 @@ export class RoseModel implements FlowerModel {
       t = 5.0 + this.manualProgress * 10.0 + (timeSeconds % 2.0);
     }
 
-    let pIdx = 0;
-
-    const addPoint = (
-      x: number,
-      y: number,
-      z: number,
-      r: number,
-      g: number,
-      b: number,
-    ) => {
-      if (pIdx >= this.maxParticles) return;
-      const i3 = pIdx * 3;
-      this.positions[i3] = x - this.W / 2;
-      this.positions[i3 + 1] = this.H / 2 - y;
-      this.positions[i3 + 2] = z;
-
-      this.colors[i3] = srgbToLinear(r);
-      this.colors[i3 + 1] = srgbToLinear(g);
-      this.colors[i3 + 2] = srgbToLinear(b);
-      pIdx++;
-    };
-
-    const addPointDirect = (
-      wx: number,
-      wy: number,
-      wz: number,
-      r: number,
-      g: number,
-      b: number,
-    ) => {
-      if (pIdx >= this.maxParticles) return;
-      const i3 = pIdx * 3;
-      this.positions[i3] = wx;
-      this.positions[i3 + 1] = wy;
-      this.positions[i3 + 2] = wz;
-
-      this.colors[i3] = srgbToLinear(r);
-      this.colors[i3 + 1] = srgbToLinear(g);
-      this.colors[i3 + 2] = srgbToLinear(b);
-      pIdx++;
-    };
+    this.pIdx = 0;
+    const addPoint = this.addPointBound;
+    const addPointDirect = this.addPointDirectBound;
 
     const g = smooth(t / this.T_STEM);
     const e = smooth((t - this.T_B0) / (this.T_B1 - this.T_B0));
     const rev = smooth((t - this.T_STEM + 0.3) / 1.6);
 
-    const hx = this.stemX(1.0, t);
-    const hy = this.stemY(1.0);
+    const motionScale = this.isGardenScene && !isReducedMotionPreferred() ? 1.0 : 0.0;
+
+    const hx = this.stemX(1.0, t, motionScale);
+    const hy = this.stemY(1.0, t, motionScale);
+    this.headWorldPos.x = hx - this.W / 2;
+    this.headWorldPos.y = this.H / 2 - hy;
+    this.headWorldPos.z = 0;
 
     // 1. Garden Environment
     if (this.isGardenScene && this.backdrop) {
@@ -264,30 +325,69 @@ export class RoseModel implements FlowerModel {
         this.centerY,
         addPoint,
         addPointDirect,
-        { r: 255, g: 140, b: 180 }, // Romantic rose-tinted Seed of Life halo
+        ROSE_COLOR_ACCENT, // Romantic rose-tinted Seed of Life halo
       );
     }
 
     // 2. Stem & Thorns (3D cylindrical volume centered at Z = 0)
     const stemSegments = 160;
     const stemThickness = 8 * this.S;
-    const minS = this.isGardenScene ? 0 : 0.65;
-    for (let i = 0; i <= stemSegments; i++) {
+    const minSegment = this.isGardenScene ? -6 : Math.floor(stemSegments * 0.65);
+    for (let i = minSegment; i <= stemSegments; i++) {
       const s = i / stemSegments;
-      if (s < minS) continue;
       if (s > g) break;
-      const sx = this.stemX(s, t);
-      const sy = this.stemY(s);
-      const rStem = (stemThickness / 2) * (1 - s * 0.15);
+      const sx = s <= 0 ? this.gx : this.stemX(s, t, motionScale);
+      const sy = s <= 0 ? this.gy - s * this.HS : this.stemY(s, t, motionScale);
+
+      // Natural botanical stem thickness (no artificial bulb or flare) & subterranean depth tapering
+      const baseRadius = (stemThickness / 2) * (1 - Math.max(0, s) * 0.15);
+      let rStem: number;
+      if (s >= 0) {
+        // Natural stem cylinder: preserve exact calibrated thickness right to ground level
+        rStem = baseRadius;
+      } else {
+        // Subterranean root anchoring into deep soil (tapers down smoothly to eliminate flat cutoff)
+        const fSub = (s - (-0.0375)) / (0 - (-0.0375));
+        rStem = baseRadius * (0.7 + 0.3 * Math.sin(Math.max(0, fSub) * (Math.PI / 2)));
+      }
 
       for (let k = 0; k < 8; k++) {
         const phi = (k * Math.PI) / 4;
         const dx = rStem * Math.cos(phi);
         const dz = rStem * Math.sin(phi);
-        const colG = lerp(95, 155, s);
-        const colR = lerp(45, 80, s);
-        const colB = lerp(30, 60, s);
-        addPoint(sx + dx, sy, dz, colR, colG, colB);
+        const colG = lerp(85, 128, Math.max(0, s));
+        const colR = lerp(42, 68, Math.max(0, s));
+        const colB = lerp(28, 48, Math.max(0, s));
+
+        let finalR = colR;
+        let finalG = colG;
+        let finalB = colB;
+
+        if (s < 0.08) {
+          const f = (0.08 - s) / 0.08;
+          // Contact shading: natural crevice occlusion deepens green as stem enters ground
+          const contactShade = 1.0 - 0.35 * f;
+          finalR = colR * contactShade;
+          finalG = colG * contactShade;
+          finalB = colB * contactShade;
+
+          // Subtle ground color harmonization: soft ambient reflection from existing pinkish ground particles
+          const pinkTint = f * 0.20;
+          finalR = lerp(finalR, 82 * contactShade, pinkTint);
+          finalG = lerp(finalG, 58 * contactShade, pinkTint);
+          finalB = lerp(finalB, 76 * contactShade, pinkTint);
+        }
+
+        if (s < 0) {
+          // Subterranean dissolve: smooth fade into depth beneath the ground particles
+          const subFade = Math.max(0.0, (s - (-0.0375)) / (0 - (-0.0375)));
+          const fadeFactor = 0.4 + 0.6 * subFade;
+          finalR *= fadeFactor;
+          finalG *= fadeFactor;
+          finalB *= fadeFactor;
+        }
+
+        addPoint(sx + dx, sy, dz, finalR, finalG, finalB);
       }
 
       // Add 6 distinct rose thorns along the stem
@@ -311,15 +411,15 @@ export class RoseModel implements FlowerModel {
       for (let step = 0; step <= hypanthiumSteps; step++) {
         const frac = step / hypanthiumSteps;
         const s = 0.88 + frac * 0.12; // s from 0.88 to 1.0
-        const sx = this.stemX(s, t);
-        const sy = this.stemY(s);
+        const sx = this.stemX(s, t, motionScale);
+        const sy = this.stemY(s, t, motionScale);
         const rCup = (4.0 * this.S + Math.sin(frac * Math.PI * 0.5) * 8.5 * this.S) * calyxGrowth * this.bloomScale;
 
         for (let k = 0; k < 10; k++) {
           const phi = (k * Math.PI * 2) / 10;
           const px = sx + rCup * Math.cos(phi);
           const pz = rCup * Math.sin(phi);
-          addPoint(px, sy, pz, 55 + frac * 25, 115 + frac * 35, 45 + frac * 15);
+          addPoint(px, sy, pz, 48 + frac * 20, 98 + frac * 25, 38 + frac * 12);
         }
       }
 
@@ -332,44 +432,38 @@ export class RoseModel implements FlowerModel {
           const sepalY = hy + u * 8 * this.S * calyxGrowth * this.bloomScale;
           const sx = hx + sepalR * Math.cos(sepalPhi);
           const sz = sepalR * Math.sin(sepalPhi);
-          addPoint(sx, sepalY, sz, 60, 130, 50);
+          addPoint(sx, sepalY, sz, 52, 112, 42);
         }
       }
     }
 
     // 3. Rose Compound Leaves (Pinnate leaflets with serrations)
-    const leafNodes = this.isGardenScene
-      ? [
-          { s0: 0.25, side: -1, L: 85 * this.S, a0: 0.7 },
-          { s0: 0.52, side: 1, L: 95 * this.S, a0: 0.75 },
-        ]
-      : [
-          { s0: 0.72, side: -1, L: 80 * this.S, a0: 0.7 },
-          { s0: 0.82, side: 1, L: 70 * this.S, a0: 0.75 },
-        ];
-
-    for (const lf of leafNodes) {
+    for (const lf of this.leafNodes) {
       const lg = Math.min(1, Math.max(0, (g - lf.s0) * 2.5));
       if (lg <= 0.01) continue;
 
-      const bx = this.stemX(lf.s0, t);
-      const by = this.stemY(lf.s0);
-      const sway = Math.sin(t * 1.15 + lf.s0 * 4) * 0.03;
+      const bx = this.stemX(lf.s0, t, motionScale);
+      const by = this.stemY(lf.s0, t, motionScale);
+      const profile = BOTANICAL_MOTION_PROFILES.rose;
+      const leafSway =
+        motionScale *
+        0.025 *
+        organicHarmonicSway(
+          t - 0.15,
+          profile.baseFrequency * 1.35,
+          profile.phaseOffset + lf.s0 * 3.0,
+        );
 
       // 3 leaflets per node: 1 central, 2 lateral
-      const leaflets = [
-        { offsetU: 1.0, scale: 1.0, angleOff: 0 },
-        { offsetU: 0.6, scale: 0.75, angleOff: 0.4 },
-        { offsetU: 0.6, scale: 0.75, angleOff: -0.4 },
-      ];
-
-      for (const letf of leaflets) {
+      for (const letf of ROSE_LEAFLETS) {
         const leafL = lf.L * lg * letf.scale;
-        const { r: rArr, h: hArr } = midrib(leafL, lf.a0 + letf.angleOff, 0.85);
+        const { r: rArr, h: hArr } = midrib(leafL, lf.a0 + letf.angleOff, 0.85, 40, this.midribResult);
 
         for (let iu = 0; iu <= 18; iu++) {
           const u = iu / 18;
-          const { r: rr, h: hh } = interpMidrib(u, rArr, hArr);
+          interpMidrib(u, rArr, hArr, 40, this.interpResult);
+          const rr = this.interpResult.r;
+          const hh = this.interpResult.h;
 
           // Oval serrated rose leaflet profile
           const prof = Math.sin(u * Math.PI) * (1.0 + 0.12 * Math.sin(u * 28));
@@ -377,7 +471,7 @@ export class RoseModel implements FlowerModel {
 
           for (let iv = -6; iv <= 6; iv++) {
             const v = iv / 6;
-            const lx = bx + lf.side * (rr + v * maxW * 0.45) + sway * hh * lf.side;
+            const lx = bx + lf.side * (rr + v * maxW * 0.45) + leafSway * hh * lf.side;
             const ly = by - hh + v * maxW * 0.85;
             const shade = 0.65 + 0.35 * (1 - Math.abs(v));
 
@@ -385,9 +479,9 @@ export class RoseModel implements FlowerModel {
               lx,
               ly,
               v * maxW * 0.4,
-              (40 + u * 20) * shade,
-              (110 + u * 40) * shade,
-              (35 + u * 15) * shade,
+              (36 + u * 18) * shade,
+              (95 + u * 32) * shade,
+              (30 + u * 14) * shade,
             );
           }
         }
@@ -396,26 +490,49 @@ export class RoseModel implements FlowerModel {
 
     // 4. Concentric Spiral Rose Bloom
     if (rev > 0.01) {
-      // In preview mode, fixed baseline orientation; Three.js rotator handles 3D rotation smoothly
-      const psi = this.isGardenScene ? 0.22 + t * 0.22 : 0.22;
-      const tau = 0.42; // ~24 deg tilt towards viewer
+      const profile = BOTANICAL_MOTION_PROFILES.rose;
+
+      // In garden scene: organic breeze sway instead of 360-degree turntable rotation
+      const basePsi = 0.22;
+      const swayYaw =
+        motionScale *
+        profile.headYawMax *
+        organicHarmonicSway(t, profile.baseFrequency, profile.phaseOffset);
+      const psi = basePsi + swayYaw;
+
+      const baseTau = 0.42; // ~24 deg tilt towards viewer
+      const swayPitch =
+        motionScale *
+        profile.headPitchMax *
+        organicHarmonicSway(t, profile.baseFrequency * 1.25, profile.phaseOffset + 1.2);
+      const tau = baseTau + swayPitch;
+
       const cp = Math.cos(psi);
       const sp = Math.sin(psi);
       const ct = Math.cos(tau);
       const st = Math.sin(tau);
-      const swayT = this.isGardenScene ? Math.sin(t * 0.8) * 0.02 : 0;
+      const swayT =
+        motionScale *
+        0.022 *
+        organicHarmonicSway(t, profile.baseFrequency * 0.85, profile.phaseOffset);
 
       for (const p of this.petals) {
         // Layer-specific bloom timing: outer petals peel back first, inner whorls expand
         const layerLag = p.layer * 0.12;
         const layerE = smooth(Math.max(0, Math.min(1, (e - layerLag) / (1 - layerLag))));
 
+        // Outer guard petals (layer 3) gently breathe in the breeze
+        const petalBreathe =
+          this.isGardenScene && p.layer === 3
+            ? motionScale * Math.sin(t * 0.65 + p.phi) * profile.petalBreathingAmp * layerE
+            : 0.0;
+
         const currentL = p.L * (0.4 + 0.6 * layerE) * (0.35 + 0.65 * rev) * this.bloomScale;
         const currentW = p.W * (0.45 + 0.55 * layerE) * (0.35 + 0.65 * rev) * this.bloomScale;
-        const a0 = lerp(p.aoClosed, p.aoOpen, layerE);
+        const a0 = lerp(p.aoClosed, p.aoOpen, layerE) + petalBreathe;
         const curl = lerp(0.2, p.curl, layerE);
 
-        const { r: rArr, h: hArr } = midrib(currentL, a0, curl);
+        const { r: rArr, h: hArr } = midrib(currentL, a0, curl, 40, this.midribResult);
 
         const uSteps = 16;
         const vSteps = 7;
@@ -424,7 +541,9 @@ export class RoseModel implements FlowerModel {
           const u = iu / uSteps;
           if (u > rev) continue;
 
-          const { r: rr, h: hh } = interpMidrib(u, rArr, hArr);
+          interpMidrib(u, rArr, hArr, 40, this.interpResult);
+          const rr = this.interpResult.r;
+          const hh = this.interpResult.h;
 
           // Classic rounded rose petal width profile (heart/fan shape)
           const wProf = Math.sin(Math.pow(u, 0.65) * Math.PI);
@@ -473,16 +592,17 @@ export class RoseModel implements FlowerModel {
         }
       }
 
-      // Pollen sparks
-      if (this.isGardenScene && this.backdrop) {
-        this.backdrop.renderSparks(t, e, hx, hy, addPoint, true);
-      }
+
     }
 
-    this.activeCount = pIdx;
-    this.geometry.setDrawRange(0, pIdx);
+    this.activeCount = this.pIdx;
+    this.geometry.setDrawRange(0, this.pIdx);
     this.geometry.attributes.position.needsUpdate = true;
     this.geometry.attributes.color.needsUpdate = true;
+  }
+
+  getHeadPosition(): { x: number; y: number; z: number } {
+    return { x: this.headWorldPos.x, y: this.headWorldPos.y, z: this.headWorldPos.z };
   }
 
   dispose() {

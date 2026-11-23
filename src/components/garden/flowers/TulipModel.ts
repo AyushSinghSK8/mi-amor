@@ -6,10 +6,16 @@ import {
   srgbToLinear,
   midrib,
   interpMidrib,
+  MidribResult,
   getSharpDotTexture,
   getSoftGlowTexture,
+  organicHarmonicSway,
+  isReducedMotionPreferred,
+  BOTANICAL_MOTION_PROFILES,
 } from "./baseUtils";
-import { GardenBackdrop } from "./GardenBackdrop";
+import { GardenBackdrop, AddPointFn, AddPointDirectFn } from "./GardenBackdrop";
+
+const TULIP_COLOR_ACCENT = { r: 215, g: 155, b: 255 };
 
 interface TulipTepalDef {
   phi: number;
@@ -50,11 +56,36 @@ export class TulipModel implements FlowerModel {
 
   private tepals: TulipTepalDef[] = [];
   private bloomScale = 1.0;
+  private headWorldPos = { x: 0, y: -29.6, z: 0 };
+
+  // Reusable scratch buffers and objects to eliminate per-frame allocations
+  private midribResult: MidribResult = {
+    us: new Float32Array(41),
+    r: new Float32Array(41),
+    h: new Float32Array(41),
+  };
+  private interpResult = { r: 0, h: 0 };
+  private pIdx = 0;
+  private addPointBound: AddPointFn;
+  private addPointDirectBound: AddPointDirectFn;
+  private leaves: Array<{ s0: number; side: number; L: number; a0: number; curl: number; maxW: number }>;
 
   constructor(options?: { isGardenScene?: boolean; bloomScale?: number }) {
     this.isGardenScene = options?.isGardenScene ?? true;
     this.bloomScale = options?.bloomScale ?? 1.0;
     this.group = new THREE.Group();
+
+    this.addPointBound = this.addPoint.bind(this);
+    this.addPointDirectBound = this.addPointDirect.bind(this);
+    this.leaves = this.isGardenScene
+      ? [
+        { s0: 0.2, side: -1, L: 155 * this.S, a0: 0.45, curl: 0.75, maxW: 32 * this.S },
+        { s0: 0.38, side: 1, L: 140 * this.S, a0: 0.5, curl: 0.85, maxW: 28 * this.S },
+      ]
+      : [
+        { s0: 0.70, side: -1, L: 90 * this.S, a0: 0.45, curl: 0.65, maxW: 24 * this.S },
+        { s0: 0.80, side: 1, L: 80 * this.S, a0: 0.5, curl: 0.75, maxW: 22 * this.S },
+      ];
 
     if (this.isGardenScene) {
       this.backdrop = new GardenBackdrop();
@@ -89,7 +120,7 @@ export class TulipModel implements FlowerModel {
       map: getSoftGlowTexture(),
       vertexColors: true,
       transparent: true,
-      opacity: 0.22,
+      opacity: 0.14, // Calibrated for subtle optical bloom: maintains royal orchid tones and stamen definition
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
@@ -147,13 +178,71 @@ export class TulipModel implements FlowerModel {
     this.centerY = centerY;
   }
 
-  private stemX(s: number, t: number): number {
-    const sway = this.isGardenScene ? 8 * this.S * Math.sin(0.85 * t) : 0;
+  private stemX(s: number, t: number, motionScale?: number): number {
+    if (!this.isGardenScene) return this.gx + 30 * this.S * Math.sin(2.2 * s);
+    const profile = BOTANICAL_MOTION_PROFILES.tulip;
+    const scale = motionScale !== undefined ? motionScale : (isReducedMotionPreferred() ? 0.0 : 1.0);
+    const phaseLag = (1.0 - s) * 0.35;
+    const sway =
+      scale *
+      profile.stemSwayMax *
+      this.S *
+      organicHarmonicSway(t - phaseLag, profile.baseFrequency, profile.phaseOffset);
     return this.gx + 30 * this.S * Math.sin(2.2 * s) + sway * (s * s);
   }
 
-  private stemY(s: number): number {
-    return this.gy - s * this.HS;
+  private stemY(s: number, t?: number, motionScale?: number): number {
+    if (!this.isGardenScene || t === undefined) return this.gy - s * this.HS;
+    const profile = BOTANICAL_MOTION_PROFILES.tulip;
+    const scale = motionScale !== undefined ? motionScale : (isReducedMotionPreferred() ? 0.0 : 1.0);
+    const sway =
+      scale *
+      profile.stemSwayMax *
+      this.S *
+      organicHarmonicSway(t, profile.baseFrequency, profile.phaseOffset) *
+      (s * s);
+    const drop = (sway * sway) / (2.0 * Math.max(1.0, this.HS));
+    return this.gy - s * this.HS + drop;
+  }
+
+  private addPoint(
+    x: number,
+    y: number,
+    z: number,
+    r: number,
+    g: number,
+    b: number,
+  ): void {
+    if (this.pIdx >= this.maxParticles) return;
+    const i3 = this.pIdx * 3;
+    this.positions[i3] = x - this.W / 2;
+    this.positions[i3 + 1] = this.H / 2 - y;
+    this.positions[i3 + 2] = z;
+
+    this.colors[i3] = srgbToLinear(r);
+    this.colors[i3 + 1] = srgbToLinear(g);
+    this.colors[i3 + 2] = srgbToLinear(b);
+    this.pIdx++;
+  }
+
+  private addPointDirect(
+    wx: number,
+    wy: number,
+    wz: number,
+    r: number,
+    g: number,
+    b: number,
+  ): void {
+    if (this.pIdx >= this.maxParticles) return;
+    const i3 = this.pIdx * 3;
+    this.positions[i3] = wx;
+    this.positions[i3 + 1] = wy;
+    this.positions[i3 + 2] = wz;
+
+    this.colors[i3] = srgbToLinear(r);
+    this.colors[i3 + 1] = srgbToLinear(g);
+    this.colors[i3 + 2] = srgbToLinear(b);
+    this.pIdx++;
   }
 
   update(timeSeconds: number) {
@@ -162,54 +251,21 @@ export class TulipModel implements FlowerModel {
       t = 5.0 + this.manualProgress * 10.0 + (timeSeconds % 2.0);
     }
 
-    let pIdx = 0;
-
-    const addPoint = (
-      x: number,
-      y: number,
-      z: number,
-      r: number,
-      g: number,
-      b: number,
-    ) => {
-      if (pIdx >= this.maxParticles) return;
-      const i3 = pIdx * 3;
-      this.positions[i3] = x - this.W / 2;
-      this.positions[i3 + 1] = this.H / 2 - y;
-      this.positions[i3 + 2] = z;
-
-      this.colors[i3] = srgbToLinear(r);
-      this.colors[i3 + 1] = srgbToLinear(g);
-      this.colors[i3 + 2] = srgbToLinear(b);
-      pIdx++;
-    };
-
-    const addPointDirect = (
-      wx: number,
-      wy: number,
-      wz: number,
-      r: number,
-      g: number,
-      b: number,
-    ) => {
-      if (pIdx >= this.maxParticles) return;
-      const i3 = pIdx * 3;
-      this.positions[i3] = wx;
-      this.positions[i3 + 1] = wy;
-      this.positions[i3 + 2] = wz;
-
-      this.colors[i3] = srgbToLinear(r);
-      this.colors[i3 + 1] = srgbToLinear(g);
-      this.colors[i3 + 2] = srgbToLinear(b);
-      pIdx++;
-    };
+    this.pIdx = 0;
+    const addPoint = this.addPointBound;
+    const addPointDirect = this.addPointDirectBound;
 
     const g = smooth(t / this.T_STEM);
     const e = smooth((t - this.T_B0) / (this.T_B1 - this.T_B0));
     const rev = smooth((t - this.T_STEM + 0.3) / 1.6);
 
-    const hx = this.stemX(1.0, t);
-    const hy = this.stemY(1.0);
+    const motionScale = this.isGardenScene && !isReducedMotionPreferred() ? 1.0 : 0.0;
+
+    const hx = this.stemX(1.0, t, motionScale);
+    const hy = this.stemY(1.0, t, motionScale);
+    this.headWorldPos.x = hx - this.W / 2;
+    this.headWorldPos.y = this.H / 2 - hy;
+    this.headWorldPos.z = 0;
 
     // 1. Garden Environment
     if (this.isGardenScene && this.backdrop) {
@@ -222,30 +278,69 @@ export class TulipModel implements FlowerModel {
         this.centerY,
         addPoint,
         addPointDirect,
-        { r: 215, g: 155, b: 255 }, // Royal violet-tinted Seed of Life halo
+        TULIP_COLOR_ACCENT, // Royal violet-tinted Seed of Life halo
       );
     }
 
     // 2. Tulip Stem (3D cylindrical volume centered at Z = 0)
     const stemSegments = 160;
     const stemThickness = 8.5 * this.S;
-    const minS = this.isGardenScene ? 0 : 0.65;
-    for (let i = 0; i <= stemSegments; i++) {
+    const minSegment = this.isGardenScene ? -6 : Math.floor(stemSegments * 0.65);
+    for (let i = minSegment; i <= stemSegments; i++) {
       const s = i / stemSegments;
-      if (s < minS) continue;
       if (s > g) break;
-      const sx = this.stemX(s, t);
-      const sy = this.stemY(s);
-      const rStem = (stemThickness / 2) * (1 - s * 0.15);
+      const sx = s <= 0 ? this.gx : this.stemX(s, t, motionScale);
+      const sy = s <= 0 ? this.gy - s * this.HS : this.stemY(s, t, motionScale);
+
+      // Natural botanical stem thickness (no artificial bulb or flare) & subterranean depth tapering
+      const baseRadius = (stemThickness / 2) * (1 - Math.max(0, s) * 0.15);
+      let rStem: number;
+      if (s >= 0) {
+        // Natural stem cylinder: preserve exact calibrated thickness right to ground level
+        rStem = baseRadius;
+      } else {
+        // Subterranean root anchoring into deep soil (tapers down smoothly to eliminate flat cutoff)
+        const fSub = (s - (-0.0375)) / (0 - (-0.0375));
+        rStem = baseRadius * (0.7 + 0.3 * Math.sin(Math.max(0, fSub) * (Math.PI / 2)));
+      }
 
       for (let k = 0; k < 8; k++) {
         const phi = (k * Math.PI) / 4;
         const dx = rStem * Math.cos(phi);
         const dz = rStem * Math.sin(phi);
-        const colG = lerp(110, 175, s);
-        const colR = lerp(50, 85, s);
-        const colB = lerp(55, 95, s);
-        addPoint(sx + dx, sy, dz, colR, colG, colB);
+        const colG = lerp(90, 136, Math.max(0, s));
+        const colR = lerp(40, 64, Math.max(0, s));
+        const colB = lerp(52, 84, Math.max(0, s));
+
+        let finalR = colR;
+        let finalG = colG;
+        let finalB = colB;
+
+        if (s < 0.08) {
+          const f = (0.08 - s) / 0.08;
+          // Contact shading: natural crevice occlusion deepens green as stem enters ground
+          const contactShade = 1.0 - 0.35 * f;
+          finalR = colR * contactShade;
+          finalG = colG * contactShade;
+          finalB = colB * contactShade;
+
+          // Subtle ground color harmonization: soft ambient reflection from existing pinkish ground particles
+          const pinkTint = f * 0.20;
+          finalR = lerp(finalR, 82 * contactShade, pinkTint);
+          finalG = lerp(finalG, 58 * contactShade, pinkTint);
+          finalB = lerp(finalB, 76 * contactShade, pinkTint);
+        }
+
+        if (s < 0) {
+          // Subterranean dissolve: smooth fade into depth beneath the ground particles
+          const subFade = Math.max(0.0, (s - (-0.0375)) / (0 - (-0.0375)));
+          const fadeFactor = 0.4 + 0.6 * subFade;
+          finalR *= fadeFactor;
+          finalG *= fadeFactor;
+          finalB *= fadeFactor;
+        }
+
+        addPoint(sx + dx, sy, dz, finalR, finalG, finalB);
       }
     }
 
@@ -257,45 +352,45 @@ export class TulipModel implements FlowerModel {
       for (let step = 0; step <= chaliceSteps; step++) {
         const frac = step / chaliceSteps;
         const s = 0.90 + frac * 0.10;
-        const sx = this.stemX(s, t);
-        const sy = this.stemY(s);
+        const sx = this.stemX(s, t, motionScale);
+        const sy = this.stemY(s, t, motionScale);
         const rCup = (4.2 * this.S + frac * 8.0 * this.S) * chaliceScale;
 
         for (let k = 0; k < 12; k++) {
           const phi = (k * Math.PI * 2) / 12;
           const px = sx + rCup * Math.cos(phi);
           const pz = rCup * Math.sin(phi);
-          addPoint(px, sy, pz, 55 + frac * 30, 130 + frac * 35, 60 + frac * 25);
+          addPoint(px, sy, pz, 44 + frac * 20, 102 + frac * 26, 56 + frac * 24);
         }
       }
     }
 
     // 3. Tulip Clasping Leaves (2 broad, tall lanceolate leaves)
-    const leaves = this.isGardenScene
-      ? [
-          { s0: 0.2, side: -1, L: 155 * this.S, a0: 0.45, curl: 0.75, maxW: 32 * this.S },
-          { s0: 0.38, side: 1, L: 140 * this.S, a0: 0.5, curl: 0.85, maxW: 28 * this.S },
-        ]
-      : [
-          { s0: 0.70, side: -1, L: 90 * this.S, a0: 0.45, curl: 0.65, maxW: 24 * this.S },
-          { s0: 0.80, side: 1, L: 80 * this.S, a0: 0.5, curl: 0.75, maxW: 22 * this.S },
-        ];
-
-    for (const lf of leaves) {
+    for (const lf of this.leaves) {
       const lg = Math.min(1, Math.max(0, (g - lf.s0) * 2.5));
       if (lg <= 0.01) continue;
 
       const leafL = lf.L * lg;
-      const { r: rArr, h: hArr } = midrib(leafL, lf.a0, lf.curl);
-      const bx = this.stemX(lf.s0, t);
-      const by = this.stemY(lf.s0);
-      const sway = Math.sin(t * 1.05 + lf.s0 * 3) * 0.025;
+      const { r: rArr, h: hArr } = midrib(leafL, lf.a0, lf.curl, 40, this.midribResult);
+      const bx = this.stemX(lf.s0, t, motionScale);
+      const by = this.stemY(lf.s0, t, motionScale);
+      const profile = BOTANICAL_MOTION_PROFILES.tulip;
+      const leafSway =
+        motionScale *
+        0.025 *
+        organicHarmonicSway(
+          t - 0.15,
+          profile.baseFrequency * 1.35,
+          profile.phaseOffset + lf.s0 * 3.0,
+        );
 
       const uSteps = 28;
       const vSteps = 10;
       for (let iu = 0; iu <= uSteps; iu++) {
         const u = iu / uSteps;
-        const { r: rr, h: hh } = interpMidrib(u, rArr, hArr);
+        interpMidrib(u, rArr, hArr, 40, this.interpResult);
+        const rr = this.interpResult.r;
+        const hh = this.interpResult.h;
 
         // Elegant clasping leaf profile: wide in middle, gently pointed tip
         const prof = Math.sin(Math.pow(u, 0.7) * Math.PI);
@@ -305,7 +400,7 @@ export class TulipModel implements FlowerModel {
           const v = iv / vSteps;
           // Leaf cupping
           const cup = -v * v * wActual * 0.3;
-          const lx = bx + lf.side * (rr + v * wActual * 0.5) + sway * hh * lf.side;
+          const lx = bx + lf.side * (rr + v * wActual * 0.5) + leafSway * hh * lf.side;
           const ly = by - hh + v * wActual * 0.7 + cup * 0.3;
           const shade = 0.7 + 0.3 * (1 - Math.abs(v));
 
@@ -313,9 +408,9 @@ export class TulipModel implements FlowerModel {
             lx,
             ly,
             v * wActual * 0.4 + cup * 0.3,
-            (50 + u * 25) * shade,
-            (125 + u * 40) * shade,
-            (65 + u * 25) * shade,
+            (38 + u * 18) * shade,
+            (98 + u * 30) * shade,
+            (56 + u * 26) * shade,
           );
         }
       }
@@ -323,14 +418,31 @@ export class TulipModel implements FlowerModel {
 
     // 4. Tulip Chalice Bloom (6 Overlapping Tepals + Stamens)
     if (rev > 0.01) {
-      // In preview mode, fixed baseline orientation; Three.js rotator handles 3D rotation smoothly
-      const psi = this.isGardenScene ? 0.2 + t * 0.2 : 0.2;
-      const tau = 0.38; // ~22 deg tilt to see both outer chalice and inner heart
+      const profile = BOTANICAL_MOTION_PROFILES.tulip;
+
+      // In garden scene: organic breeze sway instead of 360-degree turntable rotation
+      const basePsi = 0.20;
+      const swayYaw =
+        motionScale *
+        profile.headYawMax *
+        organicHarmonicSway(t, profile.baseFrequency, profile.phaseOffset);
+      const psi = basePsi + swayYaw;
+
+      const baseTau = 0.38; // ~22 deg tilt to see both outer chalice and inner heart
+      const swayPitch =
+        motionScale *
+        profile.headPitchMax *
+        organicHarmonicSway(t, profile.baseFrequency * 1.25, profile.phaseOffset + 1.2);
+      const tau = baseTau + swayPitch;
+
       const cp = Math.cos(psi);
       const sp = Math.sin(psi);
       const ct = Math.cos(tau);
       const st = Math.sin(tau);
-      const swayT = this.isGardenScene ? Math.sin(t * 0.8) * 0.02 : 0;
+      const swayT =
+        motionScale *
+        0.024 *
+        organicHarmonicSway(t, profile.baseFrequency * 0.85, profile.phaseOffset);
 
       // 4A. Internal Stamens and Pistil
       if (e > 0.25) {
@@ -351,7 +463,7 @@ export class TulipModel implements FlowerModel {
           const sy = py * ct - zp * st;
           const sz = py * st + zp * ct;
 
-          addPoint(hx + xp, hy - sy, sz, 245, 215, 60);
+          addPoint(hx + xp + swayT * sy, hy - sy, sz, 245, 215, 60);
         }
 
         // 6 Dark violet/amber anthers around pistil
@@ -367,7 +479,7 @@ export class TulipModel implements FlowerModel {
             const zp = -sx * sp + sz * cp;
             const sy = anH * ct - zp * st;
             const asz = anH * st + zp * ct;
-            addPoint(hx + xp, hy - sy, asz, 140, 45, 95);
+            addPoint(hx + xp + swayT * sy, hy - sy, asz, 140, 45, 95);
           }
         }
       }
@@ -384,10 +496,14 @@ export class TulipModel implements FlowerModel {
         // Midrib takeoff angle and curvature:
         // Closed bud: upright (0.12 rad), curling inward at top (-0.25)
         // Full bloom: elegant chalice (0.38 rad), tips opening gently (+0.15)
-        const a0 = lerp(0.12, 0.42, tepalE);
+        const tepalBreathe =
+          motionScale > 0
+            ? Math.sin(t * 0.75 + (tp.isOuter ? 0 : 1.5)) * profile.petalBreathingAmp * tepalE
+            : 0.0;
+        const a0 = lerp(0.12, 0.42, tepalE) + tepalBreathe;
         const curl = lerp(-0.25, 0.22, tepalE);
 
-        const { r: rArr, h: hArr } = midrib(currentL, a0, curl);
+        const { r: rArr, h: hArr } = midrib(currentL, a0, curl, 40, this.midribResult);
 
         const uSteps = 22;
         const vSteps = 8;
@@ -396,7 +512,9 @@ export class TulipModel implements FlowerModel {
           const u = iu / uSteps;
           if (u > rev) continue;
 
-          const { r: rr, h: hh } = interpMidrib(u, rArr, hArr);
+          interpMidrib(u, rArr, hArr, 40, this.interpResult);
+          const rr = this.interpResult.r;
+          const hh = this.interpResult.h;
 
           // Oval chalice profile: narrow base, wide middle, tapered soft apex
           const wProf = Math.sin(Math.pow(u, 0.6) * Math.PI) * (1.0 - 0.15 * Math.pow(u, 2.5));
@@ -442,16 +560,17 @@ export class TulipModel implements FlowerModel {
         }
       }
 
-      // 4C. Pollen Sparks
-      if (this.isGardenScene && this.backdrop) {
-        this.backdrop.renderSparks(t, e, hx, hy, addPoint, false);
-      }
+
     }
 
-    this.activeCount = pIdx;
-    this.geometry.setDrawRange(0, pIdx);
+    this.activeCount = this.pIdx;
+    this.geometry.setDrawRange(0, this.pIdx);
     this.geometry.attributes.position.needsUpdate = true;
     this.geometry.attributes.color.needsUpdate = true;
+  }
+
+  getHeadPosition(): { x: number; y: number; z: number } {
+    return { x: this.headWorldPos.x, y: this.headWorldPos.y, z: this.headWorldPos.z };
   }
 
   dispose() {

@@ -482,14 +482,15 @@ export default function VideoCallRoom({
 
       if (!hand) return;
 
-      // If the sender is actively holding a bouquet, suppress individual palm flowers
+      // If the sender is actively holding a bouquet, suppress individual palm flowers and lock flower-type changes
       const isSenderHoldingBouquet = Boolean(
         remoteBouquetStateRef.current?.isHolding &&
+        remoteBouquetStateRef.current?.isActive !== false &&
         remoteBouquetStateRef.current?.contributions &&
         remoteBouquetStateRef.current.contributions.length > 0
       );
 
-      if (isSenderHoldingBouquet && (msg.type === "SUMMON" || msg.type === "MOVE")) {
+      if (isSenderHoldingBouquet && (msg.type === "SUMMON" || msg.type === "MOVE" || msg.type === "CYCLE")) {
         return;
       }
 
@@ -529,7 +530,7 @@ export default function VideoCallRoom({
       } else if (msg.type === "MOVE" && msg.anchor) {
         const wasSummoned = remoteHandFlowerRef.current[hand].isSummoned;
         const curFlower = remoteHandFlowerRef.current[hand].flower;
-        const nextFlower = msg.flower || curFlower;
+        const nextFlower = isSenderHoldingBouquet ? curFlower : (msg.flower || curFlower);
         const nextSummoned = msg.isSummoned ?? true;
 
         remoteHandFlowerRef.current[hand].anchor = msg.anchor;
@@ -765,6 +766,18 @@ export default function VideoCallRoom({
 
   const cycleHandFlower = useCallback(
     (side: "Left" | "Right") => {
+      // Lock check: While holding a bouquet, flower-type switching is locked
+      if (
+        bouquetManagerRef.current.isLocalHolding() ||
+        Boolean(
+          localBouquetStateRef.current?.isHolding &&
+          localBouquetStateRef.current?.isActive !== false &&
+          localBouquetStateRef.current?.contributions.length > 0
+        )
+      ) {
+        return;
+      }
+
       const now = Date.now();
       // Debounce: prevent rapid accidental switching (minimum 1000ms cooldown per hand)
       if (now - lastCycleTimeRef.current[side] < 1000) {
@@ -811,6 +824,18 @@ export default function VideoCallRoom({
 
   const performOffering = useCallback(
     (customAnchor?: TwoHandAnchor | null) => {
+      // If already holding a bouquet, locking prevents re-initiating or mutating flower type
+      if (
+        bouquetManagerRef.current.isLocalHolding() ||
+        Boolean(
+          localBouquetStateRef.current?.isHolding &&
+          localBouquetStateRef.current?.isActive !== false &&
+          localBouquetStateRef.current?.contributions.length > 0
+        )
+      ) {
+        return;
+      }
+
       // Both Left and Right hand selections dynamically define the bouquet composition
       const rightFlower: FlowerType = handSelectionsRef.current.Right.flower;
       const leftFlower: FlowerType = handSelectionsRef.current.Left.flower;
@@ -893,6 +918,14 @@ export default function VideoCallRoom({
       const prevLeft = handSelectionsRef.current.Left;
       const prevRight = handSelectionsRef.current.Right;
 
+      const isHoldingBouquet =
+        bouquetManagerRef.current.isLocalHolding() ||
+        Boolean(
+          localBouquetStateRef.current?.isHolding &&
+          localBouquetStateRef.current?.isActive !== false &&
+          localBouquetStateRef.current?.contributions.length > 0
+        );
+
       // Map hands deterministically by stabilized handedness
       for (let i = 0; i < result.hands.length; i++) {
         const hand = result.hands[i];
@@ -926,7 +959,11 @@ export default function VideoCallRoom({
           leftAnchor = anchor;
           isLeftSummoned = pose.isValid;
           leftPoseData = pose;
-          if (hand.gesture?.name === "CLOSED_FIST" && hand.gesture?.justTriggered) {
+          if (
+            !isHoldingBouquet &&
+            hand.gesture?.name === "CLOSED_FIST" &&
+            hand.gesture?.justTriggered
+          ) {
             cycleHandFlower("Left");
           }
         } else {
@@ -934,7 +971,11 @@ export default function VideoCallRoom({
           rightAnchor = anchor;
           isRightSummoned = pose.isValid;
           rightPoseData = pose;
-          if (hand.gesture?.name === "CLOSED_FIST" && hand.gesture?.justTriggered) {
+          if (
+            !isHoldingBouquet &&
+            hand.gesture?.name === "CLOSED_FIST" &&
+            hand.gesture?.justTriggered
+          ) {
             cycleHandFlower("Right");
           }
         }
@@ -955,7 +996,7 @@ export default function VideoCallRoom({
         setIsOfferingDetected(thStatus.isProximityDetected);
       }
 
-      if (thStatus.justTriggered) {
+      if (thStatus.justTriggered && !isHoldingBouquet) {
         const anchor: TwoHandAnchor = thStatus.anchorPoint
           ? {
             x: thStatus.anchorPoint.x,
@@ -1412,120 +1453,181 @@ export default function VideoCallRoom({
       )}
 
       {/* ── Phase 4 Milestone 1: Gesture & Interaction Diagnostic HUD ── */}
-      <div className="z-30 mb-1 flex items-center justify-center shrink-0">
-        <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-3 rounded-full border border-[rgba(253,203,110,0.25)] bg-[rgba(10,6,18,0.7)] px-3 sm:px-4 py-1 text-[11px] sm:text-xs text-[var(--text-secondary)] shadow-lg backdrop-blur-md select-none transition-all">
-          {/* ── Left Hand Badge ── */}
-          <div className="flex items-center gap-1.5">
-            <span className="text-[10px] uppercase font-semibold text-[var(--text-muted)] tracking-wider">
-              Left:
-            </span>
-            {handSelections.Left.isDetected ? (
-              <button
-                type="button"
-                className="flex items-center gap-1 cursor-pointer bg-transparent border-0 p-0 text-inherit hover:opacity-80 transition-opacity"
-                title="Left Hand · Click or Closed Fist ✊ to cycle"
-                onClick={() => cycleHandFlower("Left")}
-              >
-                <span>{FLOWER_EMOJIS[handSelections.Left.flower]}</span>
-                <span className="font-medium uppercase tracking-wider text-[var(--accent-gold)]">
-                  {handSelections.Left.flower}
+      {(() => {
+        const isLocalHolding = Boolean(
+          localBouquetState?.isHolding &&
+          localBouquetState?.isActive !== false &&
+          localBouquetState?.contributions.length > 0
+        );
+        return (
+          <div className="z-30 mb-1 flex items-center justify-center shrink-0">
+            <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-3 rounded-full border border-[rgba(253,203,110,0.25)] bg-[rgba(10,6,18,0.7)] px-3 sm:px-4 py-1 text-[11px] sm:text-xs text-[var(--text-secondary)] shadow-lg backdrop-blur-md select-none transition-all">
+              {/* ── Left Hand Badge ── */}
+              <div className="flex items-center gap-1.5">
+                <span className="text-[10px] uppercase font-semibold text-[var(--text-muted)] tracking-wider">
+                  Left:
                 </span>
-                <span
-                  className={`inline-block h-1.5 w-1.5 rounded-full ml-0.5 ${handSelections.Left.isSummoned
-                    ? "bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.9)]"
-                    : "bg-neutral-600"
+                {handSelections.Left.isDetected ? (
+                  <button
+                    type="button"
+                    disabled={isLocalHolding}
+                    className={`flex items-center gap-1 bg-transparent border-0 p-0 text-inherit transition-opacity ${
+                      isLocalHolding
+                        ? "cursor-not-allowed opacity-60"
+                        : "cursor-pointer hover:opacity-80"
                     }`}
-                  title={handSelections.Left.isSummoned ? "Summoned" : "Dormant"}
-                />
-                <span className="text-[9px] text-[var(--text-muted)] hidden md:inline">
-                  {handSelections.Left.isSummoned ? "✨" : "(✊)"}
-                </span>
-              </button>
-            ) : (
-              <span className="text-[10px] text-[var(--text-muted)] italic opacity-60">
-                (Not Detected)
-              </span>
-            )}
-          </div>
-
-          <span className="text-[rgba(255,255,255,0.2)]">|</span>
-
-          {/* ── Right Hand Badge ── */}
-          <div className="flex items-center gap-1.5">
-            <span className="text-[10px] uppercase font-semibold text-[var(--text-muted)] tracking-wider">
-              Right:
-            </span>
-            {handSelections.Right.isDetected ? (
-              <button
-                type="button"
-                className="flex items-center gap-1 cursor-pointer bg-transparent border-0 p-0 text-inherit hover:opacity-80 transition-opacity"
-                title="Right Hand · Click or Closed Fist ✊ to cycle"
-                onClick={() => cycleHandFlower("Right")}
-              >
-                <span>{FLOWER_EMOJIS[handSelections.Right.flower]}</span>
-                <span className="font-medium uppercase tracking-wider text-[var(--accent-gold)]">
-                  {handSelections.Right.flower}
-                </span>
-                <span
-                  className={`inline-block h-1.5 w-1.5 rounded-full ml-0.5 ${handSelections.Right.isSummoned
-                    ? "bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.9)]"
-                    : "bg-neutral-600"
-                    }`}
-                  title={handSelections.Right.isSummoned ? "Summoned" : "Dormant"}
-                />
-                <span className="text-[9px] text-[var(--text-muted)] hidden md:inline">
-                  {handSelections.Right.isSummoned ? "✨" : "(✊)"}
-                </span>
-              </button>
-            ) : (
-              <span className="text-[10px] text-[var(--text-muted)] italic opacity-60">
-                (Not Detected)
-              </span>
-            )}
-          </div>
-
-          <span className="text-[rgba(255,255,255,0.2)]">|</span>
-
-          {/* ── Two-Hand Offering Status ── */}
-          <button
-            type="button"
-            className="flex items-center gap-1.5 cursor-pointer bg-transparent border-0 p-0 text-inherit hover:opacity-85 transition-opacity"
-            title={
-              isOfferingDetected
-                ? "Both hands together in offering pose · Click to offer flowers to bouquet 💐"
-                : "Bring both hands together or click to offer flowers to bouquet 💐"
-            }
-            onClick={() => performOffering()}
-          >
-            <span
-              className={`h-2 w-2 rounded-full transition-colors ${isOfferingDetected
-                ? "bg-[var(--accent-rose)] animate-pulse shadow-[0_0_8px_rgba(232,67,147,0.8)]"
-                : "bg-neutral-600"
-                }`}
-            />
-            <span
-              className={
-                isOfferingDetected
-                  ? "text-[var(--accent-rose)] font-medium"
-                  : "text-[var(--text-muted)] hover:text-[var(--accent-rose)]"
-              }
-            >
-              {isOfferingDetected ? "👐 Offering" : "Hands Apart"}
-            </span>
-          </button>
-
-          {/* ── Triggered Action Toast Banner ── */}
-          {lastAction && (
-            <>
-              <span className="text-[rgba(255,255,255,0.2)]">|</span>
-              <div className="flex items-center gap-1.5 rounded-full bg-[rgba(253,203,110,0.15)] border border-[rgba(253,203,110,0.35)] px-2.5 py-0.5 text-[10px] sm:text-[11px] text-[var(--accent-gold)] font-medium animate-fade-in shadow-sm">
-                <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent-gold)] animate-ping" />
-                <span>{lastAction.message}</span>
+                    title={
+                      isLocalHolding
+                        ? "Left Hand · Flower type locked while holding bouquet 🔒"
+                        : "Left Hand · Click or Closed Fist ✊ to cycle"
+                    }
+                    onClick={() => {
+                      if (!isLocalHolding) {
+                        cycleHandFlower("Left");
+                      }
+                    }}
+                  >
+                    <span>{FLOWER_EMOJIS[handSelections.Left.flower]}</span>
+                    <span className="font-medium uppercase tracking-wider text-[var(--accent-gold)]">
+                      {handSelections.Left.flower}
+                    </span>
+                    {isLocalHolding && (
+                      <span className="text-[10px] ml-0.5 opacity-80" title="Locked while holding bouquet">
+                        🔒
+                      </span>
+                    )}
+                    <span
+                      className={`inline-block h-1.5 w-1.5 rounded-full ml-0.5 ${
+                        handSelections.Left.isSummoned
+                          ? "bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.9)]"
+                          : "bg-neutral-600"
+                      }`}
+                      title={handSelections.Left.isSummoned ? "Summoned" : "Dormant"}
+                    />
+                    <span className="text-[9px] text-[var(--text-muted)] hidden md:inline">
+                      {isLocalHolding ? "(🔒)" : handSelections.Left.isSummoned ? "✨" : "(✊)"}
+                    </span>
+                  </button>
+                ) : (
+                  <span className="text-[10px] text-[var(--text-muted)] italic opacity-60">
+                    (Not Detected)
+                  </span>
+                )}
               </div>
-            </>
-          )}
-        </div>
-      </div>
+
+              <span className="text-[rgba(255,255,255,0.2)]">|</span>
+
+              {/* ── Right Hand Badge ── */}
+              <div className="flex items-center gap-1.5">
+                <span className="text-[10px] uppercase font-semibold text-[var(--text-muted)] tracking-wider">
+                  Right:
+                </span>
+                {handSelections.Right.isDetected ? (
+                  <button
+                    type="button"
+                    disabled={isLocalHolding}
+                    className={`flex items-center gap-1 bg-transparent border-0 p-0 text-inherit transition-opacity ${
+                      isLocalHolding
+                        ? "cursor-not-allowed opacity-60"
+                        : "cursor-pointer hover:opacity-80"
+                    }`}
+                    title={
+                      isLocalHolding
+                        ? "Right Hand · Flower type locked while holding bouquet 🔒"
+                        : "Right Hand · Click or Closed Fist ✊ to cycle"
+                    }
+                    onClick={() => {
+                      if (!isLocalHolding) {
+                        cycleHandFlower("Right");
+                      }
+                    }}
+                  >
+                    <span>{FLOWER_EMOJIS[handSelections.Right.flower]}</span>
+                    <span className="font-medium uppercase tracking-wider text-[var(--accent-gold)]">
+                      {handSelections.Right.flower}
+                    </span>
+                    {isLocalHolding && (
+                      <span className="text-[10px] ml-0.5 opacity-80" title="Locked while holding bouquet">
+                        🔒
+                      </span>
+                    )}
+                    <span
+                      className={`inline-block h-1.5 w-1.5 rounded-full ml-0.5 ${
+                        handSelections.Right.isSummoned
+                          ? "bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.9)]"
+                          : "bg-neutral-600"
+                      }`}
+                      title={handSelections.Right.isSummoned ? "Summoned" : "Dormant"}
+                    />
+                    <span className="text-[9px] text-[var(--text-muted)] hidden md:inline">
+                      {isLocalHolding ? "(🔒)" : handSelections.Right.isSummoned ? "✨" : "(✊)"}
+                    </span>
+                  </button>
+                ) : (
+                  <span className="text-[10px] text-[var(--text-muted)] italic opacity-60">
+                    (Not Detected)
+                  </span>
+                )}
+              </div>
+
+              <span className="text-[rgba(255,255,255,0.2)]">|</span>
+
+              {/* ── Two-Hand Offering Status ── */}
+              <button
+                type="button"
+                disabled={isLocalHolding}
+                className={`flex items-center gap-1.5 bg-transparent border-0 p-0 text-inherit transition-opacity ${
+                  isLocalHolding ? "cursor-default opacity-85" : "cursor-pointer hover:opacity-85"
+                }`}
+                title={
+                  isLocalHolding
+                    ? "Holding bouquet · Flower type locked 💐🔒"
+                    : isOfferingDetected
+                      ? "Both hands together in offering pose · Click to offer flowers to bouquet 💐"
+                      : "Bring both hands together or click to offer flowers to bouquet 💐"
+                }
+                onClick={() => {
+                  if (!isLocalHolding) {
+                    performOffering();
+                  }
+                }}
+              >
+                <span
+                  className={`h-2 w-2 rounded-full transition-colors ${
+                    isLocalHolding
+                      ? "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]"
+                      : isOfferingDetected
+                        ? "bg-[var(--accent-rose)] animate-pulse shadow-[0_0_8px_rgba(232,67,147,0.8)]"
+                        : "bg-neutral-600"
+                  }`}
+                />
+                <span
+                  className={
+                    isLocalHolding
+                      ? "text-emerald-400 font-medium"
+                      : isOfferingDetected
+                        ? "text-[var(--accent-rose)] font-medium"
+                        : "text-[var(--text-muted)] hover:text-[var(--accent-rose)]"
+                  }
+                >
+                  {isLocalHolding ? "💐 Holding" : isOfferingDetected ? "👐 Offering" : "Hands Apart"}
+                </span>
+              </button>
+
+              {/* ── Triggered Action Toast Banner ── */}
+              {lastAction && (
+                <>
+                  <span className="text-[rgba(255,255,255,0.2)]">|</span>
+                  <div className="flex items-center gap-1.5 rounded-full bg-[rgba(253,203,110,0.15)] border border-[rgba(253,203,110,0.35)] px-2.5 py-0.5 text-[10px] sm:text-[11px] text-[var(--accent-gold)] font-medium animate-fade-in shadow-sm">
+                    <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent-gold)] animate-ping" />
+                    <span>{lastAction.message}</span>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* ── Real-Time Palm Pose Validation Telemetry HUD (Measurable Diagnostics) ── */}
       {showGestureMonitor && (palmTelemetry.Left || palmTelemetry.Right || twoHandTelemetry) && (

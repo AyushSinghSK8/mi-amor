@@ -694,11 +694,46 @@ export class SharedBouquetManager {
   }
 
   /**
+   * Returns whether the local participant is actively holding their bouquet.
+   */
+  public isLocalHolding(): boolean {
+    return Boolean(
+      this.localState.isHolding &&
+      this.localState.isActive !== false &&
+      this.localState.contributions.length > 0
+    );
+  }
+
+  /**
    * Returns whether a remote participant has an active bouquet.
    */
   public isRemoteHolder(peerId?: string): boolean {
     const remote = this.getRemoteState(peerId);
     return Boolean(remote && remote.contributions.length > 0 && remote.isActive !== false);
+  }
+
+  /**
+   * Returns whether a remote participant is actively holding their bouquet.
+   */
+  public isRemoteHolding(peerId?: string): boolean {
+    const remote = this.getRemoteState(peerId);
+    return Boolean(
+      remote &&
+      remote.isHolding &&
+      remote.isActive !== false &&
+      remote.contributions.length > 0
+    );
+  }
+
+  /**
+   * Returns whether a participant's flower type is currently locked.
+   * A flower type is locked whenever the participant is actively holding their bouquet.
+   */
+  public isFlowerLocked(ownerId?: string): boolean {
+    if (!ownerId || ownerId === this.clientId) {
+      return this.isLocalHolding();
+    }
+    return this.isRemoteHolding(ownerId);
   }
 
   /**
@@ -751,9 +786,24 @@ export class SharedBouquetManager {
       secFlower,
     );
 
+    const isCurrentlyHolding = Boolean(
+      this.localState.isHolding &&
+      this.localState.isActive !== false &&
+      this.localState.contributions.length > 0
+    );
+    const lockedPrimary =
+      isCurrentlyHolding && this.localState.primaryFlower ? this.localState.primaryFlower : flower;
+    const lockedSecondary =
+      isCurrentlyHolding && this.localState.secondaryFlower
+        ? this.localState.secondaryFlower
+        : secFlower;
+
     this.localContributionIds.add(contribution.id);
     const updatedContributions = reconcileContributions([...this.localState.contributions, contribution]);
-    const computedSlots = computeBouquetSlots(flower, secFlower, this.localState.customComposition);
+    const computedSlots =
+      isCurrentlyHolding && this.localState.slots && this.localState.slots.length > 0
+        ? this.localState.slots
+        : computeBouquetSlots(lockedPrimary, lockedSecondary, this.localState.customComposition);
 
     this.localState = {
       ...this.localState,
@@ -765,8 +815,8 @@ export class SharedBouquetManager {
       isActive: true,
       version: this.localState.version + 1,
       lastUpdated: timestamp,
-      primaryFlower: flower,
-      secondaryFlower: secFlower,
+      primaryFlower: lockedPrimary,
+      secondaryFlower: lockedSecondary,
       slots: computedSlots,
     };
 
@@ -783,8 +833,8 @@ export class SharedBouquetManager {
       anchor: this.localState.holderAnchor,
       isHolding: true,
       isActive: true,
-      primaryFlower: flower,
-      secondaryFlower: secFlower,
+      primaryFlower: lockedPrimary,
+      secondaryFlower: lockedSecondary,
       compositionMode: this.localState.activeCompositionMode,
       compositionId: this.localState.activeCompositionId,
       customComposition: this.localState.customComposition,
@@ -893,17 +943,25 @@ export class SharedBouquetManager {
     customCatalog?: Partial<Record<BouquetCompositionId, SerializedCompositionConfig>>,
     timestamp = Date.now(),
   ): BouquetSyncMessage {
+    const isCurrentlyHolding = Boolean(
+      this.localState.isHolding &&
+      this.localState.isActive !== false &&
+      this.localState.contributions.length > 0
+    );
     const effectiveCustom =
       mode === "single"
         ? customComposition !== undefined
           ? customComposition
           : this.localState.customComposition
         : undefined;
-    const computedSlots = computeBouquetSlots(
-      this.localState.primaryFlower || "rose",
-      this.localState.secondaryFlower || "rose",
-      effectiveCustom,
-    );
+    const computedSlots =
+      isCurrentlyHolding && mode === "all" && this.localState.slots && this.localState.slots.length > 0
+        ? this.localState.slots
+        : computeBouquetSlots(
+            this.localState.primaryFlower || "rose",
+            this.localState.secondaryFlower || "rose",
+            effectiveCustom,
+          );
 
     this.localState = {
       ...this.localState,
@@ -1100,13 +1158,27 @@ export class SharedBouquetManager {
       const reconciled = reconcileContributions(snap.contributions);
       const latest = reconciled.length > 0 ? reconciled[reconciled.length - 1] : undefined;
       const newVersion = Math.max(existingPeer?.version || 0, snap.version);
-      const resolvedPrimary = snap.primaryFlower ?? latest?.flower ?? "rose";
+      const isPeerCurrentlyHolding = Boolean(
+        existingPeer &&
+        existingPeer.holderId === peerId &&
+        existingPeer.isHolding &&
+        existingPeer.isActive !== false &&
+        existingPeer.contributions.length > 0
+      );
+      const resolvedPrimary =
+        isPeerCurrentlyHolding && existingPeer?.primaryFlower
+          ? existingPeer.primaryFlower
+          : (snap.primaryFlower ?? latest?.flower ?? "rose");
       const resolvedSecondary =
-        snap.secondaryFlower ?? latest?.secondaryFlower ?? latest?.flower ?? "rose";
+        isPeerCurrentlyHolding && existingPeer?.secondaryFlower
+          ? existingPeer.secondaryFlower
+          : (snap.secondaryFlower ?? latest?.secondaryFlower ?? latest?.flower ?? "rose");
       const resolvedSlots =
-        snap.slots ??
-        msg.slots ??
-        computeBouquetSlots(resolvedPrimary, resolvedSecondary, snap.customComposition);
+        isPeerCurrentlyHolding && existingPeer?.slots && existingPeer.slots.length > 0
+          ? existingPeer.slots
+          : (snap.slots ??
+            msg.slots ??
+            computeBouquetSlots(resolvedPrimary, resolvedSecondary, snap.customComposition));
 
       const newPeerState: SharedBouquetState = {
         contributions: reconciled,
@@ -1173,18 +1245,31 @@ export class SharedBouquetManager {
         ? Math.max(peerBase.version + 1, msg.version)
         : peerBase.version + 1;
 
+      const isPeerCurrentlyHolding = Boolean(
+        existingPeer &&
+        existingPeer.holderId === peerId &&
+        existingPeer.isHolding &&
+        existingPeer.isActive !== false &&
+        existingPeer.contributions.length > 0
+      );
       const resolvedPrimary =
-        msg.primaryFlower ?? msg.stateSnapshot?.primaryFlower ?? c.flower;
+        isPeerCurrentlyHolding && existingPeer?.primaryFlower
+          ? existingPeer.primaryFlower
+          : (msg.primaryFlower ?? msg.stateSnapshot?.primaryFlower ?? c.flower);
       const resolvedSecondary =
-        msg.secondaryFlower ?? msg.stateSnapshot?.secondaryFlower ?? c.secondaryFlower ?? c.flower;
+        isPeerCurrentlyHolding && existingPeer?.secondaryFlower
+          ? existingPeer.secondaryFlower
+          : (msg.secondaryFlower ?? msg.stateSnapshot?.secondaryFlower ?? c.secondaryFlower ?? c.flower);
       const resolvedSlots =
-        msg.slots ??
-        msg.stateSnapshot?.slots ??
-        computeBouquetSlots(
-          resolvedPrimary,
-          resolvedSecondary,
-          msg.customComposition ?? msg.stateSnapshot?.customComposition
-        );
+        isPeerCurrentlyHolding && existingPeer?.slots && existingPeer.slots.length > 0
+          ? existingPeer.slots
+          : (msg.slots ??
+            msg.stateSnapshot?.slots ??
+            computeBouquetSlots(
+              resolvedPrimary,
+              resolvedSecondary,
+              msg.customComposition ?? msg.stateSnapshot?.customComposition
+            ));
 
       const updatedPeerState: SharedBouquetState = {
         ...peerBase,
@@ -1236,13 +1321,21 @@ export class SharedBouquetManager {
             ? msg.customComposition
             : peerBase.customComposition
           : undefined;
+      const isPeerCurrentlyHolding = Boolean(
+        peerBase.holderId === peerId &&
+        peerBase.isHolding &&
+        peerBase.isActive !== false &&
+        peerBase.contributions.length > 0
+      );
       const resolvedSlots =
-        msg.slots ??
-        computeBouquetSlots(
-          peerBase.primaryFlower || "rose",
-          peerBase.secondaryFlower || "rose",
-          effectiveCustom
-        );
+        isPeerCurrentlyHolding && mode === "all" && peerBase.slots && peerBase.slots.length > 0
+          ? peerBase.slots
+          : (msg.slots ??
+            computeBouquetSlots(
+              peerBase.primaryFlower || "rose",
+              peerBase.secondaryFlower || "rose",
+              effectiveCustom
+            ));
 
       const updatedPeerState: SharedBouquetState = {
         ...peerBase,

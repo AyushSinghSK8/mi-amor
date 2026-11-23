@@ -156,6 +156,14 @@
   overflow: hidden;
 }
 
+.garden-canvas canvas {
+  display: block;
+  width: 100% !important;
+  height: 100% !important;
+  position: absolute;
+  inset: 0;
+}
+
 /* ─── Webcam placeholder ───────────────────────────────────────────────────── */
 .webcam-area {
   border: 1px dashed rgba(253, 203, 110, 0.15);

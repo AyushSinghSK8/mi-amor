@@ -279,9 +279,8 @@ function VideoParticipantPanelComponent({
 
   return (
     <div
-      className={`relative flex items-center justify-center overflow-hidden rounded-2xl md:rounded-3xl border border-[rgba(253,203,110,0.18)] bg-[rgba(10,6,18,0.7)] backdrop-blur-md transition-all duration-300 shadow-xl max-w-full ${
-        isFloating ? "ring-2 ring-[var(--accent-gold)] ring-opacity-30" : ""
-      } ${className}`}
+      className={`relative flex items-center justify-center overflow-hidden rounded-2xl md:rounded-3xl border border-[rgba(253,203,110,0.18)] bg-[rgba(10,6,18,0.7)] backdrop-blur-md transition-all duration-300 shadow-xl max-w-full ${isFloating ? "ring-2 ring-[var(--accent-gold)] ring-opacity-30" : ""
+        } ${className}`}
     >
       {/* ── Video Element (Kept mounted to preserve MediaStream attachment) ── */}
       <video
@@ -294,9 +293,8 @@ function VideoParticipantPanelComponent({
             ? { position: "relative", zIndex: 9999, pointerEvents: "none" }
             : undefined
         }
-        className={`h-full w-full object-cover transition-opacity duration-300 ${
-          participant.isLocal ? "scale-x-[-1]" : ""
-        } ${hasActiveVideoStream ? "opacity-100 relative z-0" : "opacity-0 pointer-events-none absolute inset-0"}`}
+        className={`h-full w-full object-cover transition-opacity duration-300 ${participant.isLocal ? "scale-x-[-1]" : ""
+          } ${hasActiveVideoStream ? "opacity-100 relative z-0" : "opacity-0 pointer-events-none absolute inset-0"}`}
       />
 
       {/* ── Atmospheric Placeholder Avatar (Visible when video is off/waiting) ── */}
@@ -329,11 +327,10 @@ function VideoParticipantPanelComponent({
             !isFloating && (
               <button
                 onClick={onCopyInvite}
-                className={`mt-2 flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-medium tracking-wider uppercase transition-all duration-300 cursor-pointer ${
-                  isInviteCopied
-                    ? "bg-[rgba(0,184,148,0.25)] text-[#00b894] border border-[#00b894] shadow-[0_0_15px_rgba(0,184,148,0.3)]"
-                    : "bg-[rgba(253,203,110,0.15)] text-[var(--accent-gold)] hover:bg-[rgba(253,203,110,0.25)] border border-[rgba(253,203,110,0.3)] shadow-[0_0_15px_rgba(253,203,110,0.15)] active:scale-95"
-                }`}
+                className={`mt-2 flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-medium tracking-wider uppercase transition-all duration-300 cursor-pointer ${isInviteCopied
+                  ? "bg-[rgba(0,184,148,0.25)] text-[#00b894] border border-[#00b894] shadow-[0_0_15px_rgba(0,184,148,0.3)]"
+                  : "bg-[rgba(253,203,110,0.15)] text-[var(--accent-gold)] hover:bg-[rgba(253,203,110,0.25)] border border-[rgba(253,203,110,0.3)] shadow-[0_0_15px_rgba(253,203,110,0.15)] active:scale-95"
+                  }`}
               >
                 {isInviteCopied ? (
                   <>
@@ -446,21 +443,19 @@ function VideoParticipantPanelComponent({
           <div className="mt-1 flex items-center gap-1.5 pt-1 border-t border-amber-400/20 pointer-events-auto">
             <button
               onClick={() => setForceVideoFront((prev) => !prev)}
-              className={`px-2 py-0.5 rounded text-[8.5px] font-semibold tracking-wider transition-all cursor-pointer ${
-                forceVideoFront
-                  ? "bg-rose-500 text-white shadow-[0_0_8px_rgba(244,63,94,0.6)]"
-                  : "bg-amber-500/20 text-amber-300 hover:bg-amber-500/30 border border-amber-400/30"
-              }`}
+              className={`px-2 py-0.5 rounded text-[8.5px] font-semibold tracking-wider transition-all cursor-pointer ${forceVideoFront
+                ? "bg-rose-500 text-white shadow-[0_0_8px_rgba(244,63,94,0.6)]"
+                : "bg-amber-500/20 text-amber-300 hover:bg-amber-500/30 border border-amber-400/30"
+                }`}
             >
               {forceVideoFront ? "Force Front: ON (z=9999)" : "Force Front: OFF"}
             </button>
             <button
               onClick={() => setHideOverlays((prev) => !prev)}
-              className={`px-2 py-0.5 rounded text-[8.5px] font-semibold tracking-wider transition-all cursor-pointer ${
-                hideOverlays
-                  ? "bg-rose-500 text-white shadow-[0_0_8px_rgba(244,63,94,0.6)]"
-                  : "bg-amber-500/20 text-amber-300 hover:bg-amber-500/30 border border-amber-400/30"
-              }`}
+              className={`px-2 py-0.5 rounded text-[8.5px] font-semibold tracking-wider transition-all cursor-pointer ${hideOverlays
+                ? "bg-rose-500 text-white shadow-[0_0_8px_rgba(244,63,94,0.6)]"
+                : "bg-amber-500/20 text-amber-300 hover:bg-amber-500/30 border border-amber-400/30"
+                }`}
             >
               {hideOverlays ? "Overlays: HIDDEN" : "Hide Overlays"}
             </button>
@@ -483,9 +478,8 @@ function VideoParticipantPanelComponent({
       {/* ── Hand Tracking Debug & Interaction Layer ────────────────────── */}
       <div
         id={`hand-layer-${participant.id}`}
-        className={`pointer-events-none absolute inset-0 z-20 flex items-center justify-center overflow-hidden ${
-          hideOverlays ? "hidden" : ""
-        }`}
+        className={`pointer-events-none absolute inset-0 z-20 flex items-center justify-center overflow-hidden ${hideOverlays ? "hidden" : ""
+          }`}
         aria-hidden="true"
       >
         {participant.isLocal &&
@@ -500,8 +494,7 @@ function VideoParticipantPanelComponent({
 
         {/* ── 3D Floating Palm Flowers Layer (Phase 4 Milestone 2) ─────── */}
         {(handFlowerState || handFlowerStateRef) &&
-          hasActiveVideoStream &&
-          (!isBouquetHolder || !sharedBouquetState?.isHolding) && (
+          hasActiveVideoStream && (
             <PalmFlowerOverlay
               hands={handFlowerState}
               handsRef={handFlowerStateRef}
@@ -511,7 +504,7 @@ function VideoParticipantPanelComponent({
           )}
 
         {/* ── 3D Shared Bouquet Layer (Phase 4 Milestone 3C) ───────────── */}
-        {(sharedBouquetState || sharedBouquetStateRef) && hasActiveVideoStream && (
+        {(sharedBouquetState || sharedBouquetStateRef) && (
           <SharedBouquetOverlay
             bouquetState={sharedBouquetState}
             bouquetStateRef={sharedBouquetStateRef}
@@ -526,13 +519,12 @@ function VideoParticipantPanelComponent({
       <div className="pointer-events-none absolute left-3 top-3 right-3 z-30 flex items-center justify-between text-xs">
         <div className="flex items-center gap-1.5 sm:gap-2 rounded-full bg-[rgba(5,2,10,0.65)] px-2.5 sm:px-3 py-1 border border-[rgba(253,203,110,0.15)] backdrop-blur-md">
           <span
-            className={`h-1.5 w-1.5 rounded-full ${
-              participant.connectionStatus === "connected"
-                ? "bg-emerald-400"
-                : participant.connectionStatus === "connecting"
-                  ? "bg-amber-400 animate-pulse"
-                  : "bg-[var(--accent-rose)] animate-pulse"
-            }`}
+            className={`h-1.5 w-1.5 rounded-full ${participant.connectionStatus === "connected"
+              ? "bg-emerald-400"
+              : participant.connectionStatus === "connecting"
+                ? "bg-amber-400 animate-pulse"
+                : "bg-[var(--accent-rose)] animate-pulse"
+              }`}
           />
           <span className="font-light tracking-wider text-[var(--text-secondary)] text-[10px] sm:text-xs">
             {participant.name} {participant.isLocal ? "(You)" : ""}

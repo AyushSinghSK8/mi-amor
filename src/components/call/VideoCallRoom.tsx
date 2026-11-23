@@ -24,17 +24,15 @@ import {
   encodeBouquetSyncMessage,
   decodeBouquetSyncMessage,
   TwoHandAnchor,
+  logBouquetSync,
 } from "@/lib/call/bouquetSyncTypes";
 import {
-  getStoredLiveKitActivation,
-  setStoredLiveKitActivation,
   getStoredBouquetCatalog,
   setStoredBouquetCatalog,
   deserializeCatalog,
   registerCustomCompositions,
   ACTIVE_BOUQUET_COMPOSITIONS,
   BOUQUET_COMPOSITIONS,
-  serializeComposition,
   serializeCatalog,
   LIVEKIT_ACTIVATION_STORAGE_KEY,
   BOUQUET_CATALOG_STORAGE_KEY,
@@ -178,19 +176,25 @@ export default function VideoCallRoom({
     ) => void
   >(() => { });
 
-  // ── Shared Bouquet Synchronization (Phase 4 Milestone 3) ──
+  // ── Independent Participant-Owned Bouquet Synchronization ──
   const bouquetManagerRef = useRef<SharedBouquetManager>(
     new SharedBouquetManager("local-user", "You"),
   );
-  const [sharedBouquetState, setSharedBouquetState] =
+  const [localBouquetState, setLocalBouquetState] =
     useState<SharedBouquetState>(INITIAL_BOUQUET_STATE);
-  const sharedBouquetStateRef = useRef<SharedBouquetState>(sharedBouquetState);
+  const localBouquetStateRef = useRef<SharedBouquetState>(localBouquetState);
+  const [remoteBouquetState, setRemoteBouquetState] = useState<SharedBouquetState | null>(null);
+  const remoteBouquetStateRef = useRef<SharedBouquetState | null>(null);
   const lastBouquetMoveTimeRef = useRef<number>(0);
   const consecutiveNoHandsFramesRef = useRef<number>(0);
 
   useEffect(() => {
-    sharedBouquetStateRef.current = sharedBouquetState;
-  }, [sharedBouquetState]);
+    localBouquetStateRef.current = localBouquetState;
+  }, [localBouquetState]);
+
+  useEffect(() => {
+    remoteBouquetStateRef.current = remoteBouquetState;
+  }, [remoteBouquetState]);
 
   const sendFlowerSync = useCallback(
     (msg: FlowerSyncMessage, options?: { reliable?: boolean }) => {
@@ -204,6 +208,17 @@ export default function VideoCallRoom({
 
   const sendBouquetSync = useCallback(
     (msg: BouquetSyncMessage, options?: { reliable?: boolean }) => {
+      logBouquetSync("TX", {
+        senderId: msg.senderId,
+        ownerId: msg.stateSnapshot?.ownerId || msg.senderId,
+        type: msg.type,
+        seq: msg.seq,
+        version: msg.version ?? msg.stateSnapshot?.version,
+        flowerCount: msg.stateSnapshot?.contributions.length ?? (msg.contribution ? 1 : undefined),
+        primaryFlower: msg.primaryFlower || msg.stateSnapshot?.primaryFlower,
+        secondaryFlower: msg.secondaryFlower || msg.stateSnapshot?.secondaryFlower,
+        slotsCount: msg.slots?.length || msg.stateSnapshot?.slots?.length || 6,
+      });
       void publishDataRef.current(encodeBouquetSyncMessage(msg), {
         reliable: options?.reliable ?? true,
         topic: BOUQUET_SYNC_TOPIC,
@@ -216,29 +231,25 @@ export default function VideoCallRoom({
   useEffect(() => {
     let isMounted = true;
 
-    // 1. Synchronously initialize from localStorage if available on this origin
+    // 1. Synchronously initialize catalog from localStorage if available
     const storedCat = getStoredBouquetCatalog();
     if (storedCat) {
       const deserialized = deserializeCatalog(storedCat);
       registerCustomCompositions(deserialized);
     }
 
-    let activation = getStoredLiveKitActivation();
-    const isSingle = activation.mode === "single";
-    let activeId = isSingle ? (activation.selectedId || "lily_rose") : undefined;
-    let customComp = activeId ? (ACTIVE_BOUQUET_COMPOSITIONS[activeId] || BOUQUET_COMPOSITIONS[activeId]) : undefined;
-    let serializedComp = isSingle && customComp ? serializeComposition(customComp) : undefined;
-    let serializedCatalog = serializeCatalog(ACTIVE_BOUQUET_COMPOSITIONS).compositions;
+    const serializedCatalog = serializeCatalog(ACTIVE_BOUQUET_COMPOSITIONS).compositions;
 
+    // Video call bouquets dynamically resolve all species pairings from active hand selections
     bouquetManagerRef.current.setCompositionActivation(
-      activation.mode,
-      activeId,
-      serializedComp,
-      activation.mode === "all" ? serializedCatalog : undefined
+      "all",
+      undefined,
+      undefined,
+      serializedCatalog
     );
-    let updatedState = bouquetManagerRef.current.getState();
-    sharedBouquetStateRef.current = updatedState;
-    setSharedBouquetState(updatedState);
+    let updatedState = bouquetManagerRef.current.getLocalState();
+    localBouquetStateRef.current = updatedState;
+    setLocalBouquetState(updatedState);
 
     // 2. Asynchronously fetch the authoritative server catalog (vital for Cloudflare tunnels & cross-origin clients)
     async function hydrateCatalogFromServer() {
@@ -258,40 +269,19 @@ export default function VideoCallRoom({
           registerCustomCompositions(deserializedServer);
           setStoredBouquetCatalog(serverCatalog);
 
-          if (data.activeLiveKit?.mode === "single" && data.activeLiveKit?.selectedId) {
-            activation = {
-              mode: "single",
-              selectedId: data.activeLiveKit.selectedId,
-              lastActivated: data.activeLiveKit.lastActivated || new Date().toISOString(),
-            };
-            setStoredLiveKitActivation(activation);
-          } else if (data.activeLiveKit?.mode === "all") {
-            activation = {
-              mode: "all",
-              lastActivated: data.activeLiveKit.lastActivated || new Date().toISOString(),
-            };
-            setStoredLiveKitActivation(activation);
-          } else {
-            activation = getStoredLiveKitActivation();
-          }
-
-          const isHydratedSingle = activation.mode === "single";
-          activeId = isHydratedSingle ? (activation.selectedId || "lily_rose") : undefined;
-          customComp = activeId ? (ACTIVE_BOUQUET_COMPOSITIONS[activeId] || BOUQUET_COMPOSITIONS[activeId]) : undefined;
-          serializedComp = isHydratedSingle && customComp ? serializeComposition(customComp) : undefined;
-          serializedCatalog = serializeCatalog(ACTIVE_BOUQUET_COMPOSITIONS).compositions;
+          const serverCatalogSerialized = serializeCatalog(ACTIVE_BOUQUET_COMPOSITIONS).compositions;
 
           const activationMsg = bouquetManagerRef.current.setCompositionActivation(
-            activation.mode,
-            activeId,
-            serializedComp,
-            activation.mode === "all" ? serializedCatalog : undefined
+            "all",
+            undefined,
+            undefined,
+            serverCatalogSerialized
           );
-          updatedState = bouquetManagerRef.current.getState();
-          sharedBouquetStateRef.current = updatedState;
-          setSharedBouquetState(updatedState);
+          updatedState = bouquetManagerRef.current.getLocalState();
+          localBouquetStateRef.current = updatedState;
+          setLocalBouquetState(updatedState);
 
-          // Broadcast hydrated composition to peers
+          // Broadcast hydrated composition catalog to peers
           sendBouquetSync(activationMsg, { reliable: true });
         }
       } catch (err) {
@@ -320,32 +310,19 @@ export default function VideoCallRoom({
           registerCustomCompositions(deserialized);
         }
 
-        const activation = getStoredLiveKitActivation();
-        const isStorageSingle = activation.mode === "single";
-        const activeId = isStorageSingle ? (activation.selectedId || "lily_rose") : undefined;
-        const customComp = activeId ? (ACTIVE_BOUQUET_COMPOSITIONS[activeId] || BOUQUET_COMPOSITIONS[activeId]) : undefined;
-        const serializedComp = isStorageSingle && customComp ? serializeComposition(customComp) : undefined;
         const serializedCatalog = serializeCatalog(ACTIVE_BOUQUET_COMPOSITIONS).compositions;
 
         const activationMsg = bouquetManagerRef.current.setCompositionActivation(
-          activation.mode,
-          activeId,
-          serializedComp,
-          activation.mode === "all" ? serializedCatalog : undefined
+          "all",
+          undefined,
+          undefined,
+          serializedCatalog
         );
-        const updatedState = bouquetManagerRef.current.getState();
-        sharedBouquetStateRef.current = updatedState;
-        setSharedBouquetState(updatedState);
+        const updatedState = bouquetManagerRef.current.getLocalState();
+        localBouquetStateRef.current = updatedState;
+        setLocalBouquetState(updatedState);
 
         sendBouquetSync(activationMsg, { reliable: true });
-
-        const activeTitle = customComp?.title || activeId;
-        const modeLabel = activation.mode === "all" ? "All 10 Collections" : activeTitle;
-        handleTriggerActionRef.current(
-          "cycle",
-          `LiveKit Bouquet: ${modeLabel} activated 💐`,
-          customComp?.primarySpecies || "rose"
-        );
       }
     };
 
@@ -355,26 +332,49 @@ export default function VideoCallRoom({
 
   const handleRemoteDataReceived = useCallback(
     (payload: Uint8Array, senderIdentity?: string) => {
-      // 1. Check for Shared Bouquet Synchronization Message (Phase 4 Milestone 3)
+      // 1. Check for Independent Participant Bouquet Synchronization Message
       const bouquetMsg = decodeBouquetSyncMessage(payload);
       if (bouquetMsg) {
-        const result = bouquetManagerRef.current.processIncomingMessage(bouquetMsg);
+        logBouquetSync("RX", {
+          senderId: senderIdentity || bouquetMsg.senderId,
+          type: bouquetMsg.type,
+          seq: bouquetMsg.seq,
+          version: bouquetMsg.version ?? bouquetMsg.stateSnapshot?.version,
+          flowerCount: bouquetMsg.stateSnapshot?.contributions.length ?? (bouquetMsg.contribution ? 1 : undefined),
+          primaryFlower: bouquetMsg.primaryFlower || bouquetMsg.stateSnapshot?.primaryFlower,
+          secondaryFlower: bouquetMsg.secondaryFlower || bouquetMsg.stateSnapshot?.secondaryFlower,
+        });
+        const result = bouquetManagerRef.current.processIncomingMessage(bouquetMsg, senderIdentity);
         if (result.stateChanged) {
-          const newState = bouquetManagerRef.current.getState();
-          sharedBouquetStateRef.current = newState;
-          setSharedBouquetState(newState);
+          const peerId = senderIdentity || bouquetMsg.senderId;
+          const updatedPeerState = bouquetManagerRef.current.getRemoteState(peerId) || bouquetManagerRef.current.getRemoteState();
+          remoteBouquetStateRef.current = updatedPeerState ? { ...updatedPeerState } : null;
+          setRemoteBouquetState(updatedPeerState ? { ...updatedPeerState } : null);
+
+          // Whenever partner bouquet is actively held, dismiss remote participant's individual palm flowers
+          // so only their bouquet appears
+          if (updatedPeerState?.isHolding && updatedPeerState.contributions.length > 0) {
+            remoteHandFlowerRef.current.Left.isSummoned = false;
+            remoteHandFlowerRef.current.Right.isSummoned = false;
+            remoteHandFlowerRef.current.Left.anchor = null;
+            remoteHandFlowerRef.current.Right.anchor = null;
+            setRemoteHandSelections({
+              Left: { ...remoteHandFlowerRef.current.Left },
+              Right: { ...remoteHandFlowerRef.current.Right },
+            });
+          }
 
           if (bouquetMsg.type === "BOUQUET_COMPOSITION_SET") {
             const compTitle =
               bouquetMsg.compositionId && BOUQUET_COMPOSITIONS[bouquetMsg.compositionId]
                 ? BOUQUET_COMPOSITIONS[bouquetMsg.compositionId].title
                 : bouquetMsg.compositionMode === "all"
-                ? "All 10 Collections"
-                : "Custom Composition";
+                  ? "All 10 Collections"
+                  : "Custom Composition";
             handleTriggerActionRef.current(
               "cycle",
-              `LiveKit Bouquet: ${compTitle} activated 💐`,
-              newState.primaryFlower || "rose"
+              `Partner Bouquet: ${compTitle} activated 💐`,
+              updatedPeerState?.primaryFlower || "rose"
             );
           }
         }
@@ -388,10 +388,10 @@ export default function VideoCallRoom({
           remoteHandFlowerRef.current.Right.isSummoned = false;
           remoteHandFlowerRef.current.Left.anchor = null;
           remoteHandFlowerRef.current.Right.anchor = null;
-          setRemoteHandSelections((prev) => ({
-            Left: { ...prev.Left, isSummoned: false, anchor: null },
-            Right: { ...prev.Right, isSummoned: false, anchor: null },
-          }));
+          setRemoteHandSelections({
+            Left: { ...remoteHandFlowerRef.current.Left },
+            Right: { ...remoteHandFlowerRef.current.Right },
+          });
 
           handleTriggerActionRef.current(
             "offer",
@@ -406,18 +406,30 @@ export default function VideoCallRoom({
       const msg = decodeFlowerSyncMessage(payload);
       if (!msg) return;
 
-      // Ignore self-echoed messages
+      // Ignore self-echoed messages (do not drop if myId is generic "local-user")
       const myId = localParticipantIdRef.current;
-      if (myId && (msg.senderId === myId || senderIdentity === myId)) return;
+      const isSelfEcho =
+        Boolean(myId && myId !== "local-user") &&
+        (msg.senderId === myId || (Boolean(senderIdentity) && senderIdentity === myId));
+      if (isSelfEcho) return;
 
       const hand = msg.hand;
-      const peerId = msg.senderId || senderIdentity || "remote";
+      const peerId =
+        senderIdentity && senderIdentity !== "unknown"
+          ? senderIdentity
+          : msg.senderId || "remote";
       const seqKey = `${peerId}:${hand || "state"}`;
       const lastSeq = remoteLastSeqRef.current[seqKey] || 0;
-      if (msg.seq <= lastSeq && msg.type !== "STATE_REQ") {
-        return;
+
+      // Filter sequence strictly on streaming MOVE packets.
+      // Discrete state transitions (SUMMON, CYCLE, DISMISS, STATE_REQ, STATE_SYNC) must NEVER be dropped
+      // due to UDP/SCTP ordering interleaving!
+      if (msg.type === "MOVE") {
+        if (msg.seq <= lastSeq && lastSeq - msg.seq < 50) {
+          return;
+        }
       }
-      remoteLastSeqRef.current[seqKey] = msg.seq;
+      remoteLastSeqRef.current[seqKey] = Math.max(lastSeq, msg.seq);
 
       if (msg.type === "STATE_REQ") {
         // Partner joined/reconnected: send our current summoned flowers state
@@ -461,19 +473,24 @@ export default function VideoCallRoom({
             anchor: snap.Right.anchor || null,
           },
         };
-        setRemoteHandSelections({ ...remoteHandFlowerRef.current });
+        setRemoteHandSelections({
+          Left: { ...remoteHandFlowerRef.current.Left },
+          Right: { ...remoteHandFlowerRef.current.Right },
+        });
         return;
       }
 
       if (!hand) return;
 
-      // If the sender is actively holding a shared bouquet, suppress individual palm flowers
-      const isSenderHoldingBouquet =
-        sharedBouquetStateRef.current.holderId === (msg.senderId || senderIdentity) &&
-        sharedBouquetStateRef.current.isHolding &&
-        sharedBouquetStateRef.current.contributions.length > 0;
+      // If the sender is actively holding a bouquet, suppress individual palm flowers and lock flower-type changes
+      const isSenderHoldingBouquet = Boolean(
+        remoteBouquetStateRef.current?.isHolding &&
+        remoteBouquetStateRef.current?.isActive !== false &&
+        remoteBouquetStateRef.current?.contributions &&
+        remoteBouquetStateRef.current.contributions.length > 0
+      );
 
-      if (isSenderHoldingBouquet && (msg.type === "SUMMON" || msg.type === "MOVE")) {
+      if (isSenderHoldingBouquet && (msg.type === "SUMMON" || msg.type === "MOVE" || msg.type === "CYCLE")) {
         return;
       }
 
@@ -485,24 +502,49 @@ export default function VideoCallRoom({
           isDetected: true,
           anchor: msg.anchor || remoteHandFlowerRef.current[hand].anchor,
         };
-        setRemoteHandSelections({ ...remoteHandFlowerRef.current });
+        setRemoteHandSelections({
+          Left: { ...remoteHandFlowerRef.current.Left },
+          Right: { ...remoteHandFlowerRef.current.Right },
+        });
       } else if (msg.type === "CYCLE") {
         remoteHandFlowerRef.current[hand] = {
           ...remoteHandFlowerRef.current[hand],
           flower: msg.flower || remoteHandFlowerRef.current[hand].flower,
+          isSummoned: msg.isSummoned !== undefined ? msg.isSummoned : remoteHandFlowerRef.current[hand].isSummoned,
           anchor: msg.anchor || remoteHandFlowerRef.current[hand].anchor,
         };
-        setRemoteHandSelections({ ...remoteHandFlowerRef.current });
+        setRemoteHandSelections({
+          Left: { ...remoteHandFlowerRef.current.Left },
+          Right: { ...remoteHandFlowerRef.current.Right },
+        });
       } else if (msg.type === "DISMISS") {
         remoteHandFlowerRef.current[hand] = {
           ...remoteHandFlowerRef.current[hand],
           isSummoned: false,
           anchor: null,
         };
-        setRemoteHandSelections({ ...remoteHandFlowerRef.current });
+        setRemoteHandSelections({
+          Left: { ...remoteHandFlowerRef.current.Left },
+          Right: { ...remoteHandFlowerRef.current.Right },
+        });
       } else if (msg.type === "MOVE" && msg.anchor) {
+        const wasSummoned = remoteHandFlowerRef.current[hand].isSummoned;
+        const curFlower = remoteHandFlowerRef.current[hand].flower;
+        const nextFlower = isSenderHoldingBouquet ? curFlower : (msg.flower || curFlower);
+        const nextSummoned = msg.isSummoned ?? true;
+
         remoteHandFlowerRef.current[hand].anchor = msg.anchor;
         remoteHandFlowerRef.current[hand].isDetected = true;
+        remoteHandFlowerRef.current[hand].isSummoned = nextSummoned;
+        remoteHandFlowerRef.current[hand].flower = nextFlower;
+
+        // If newly promoted to summoned or flower species changed, update state for re-render
+        if (!wasSummoned || curFlower !== nextFlower) {
+          setRemoteHandSelections({
+            Left: { ...remoteHandFlowerRef.current.Left },
+            Right: { ...remoteHandFlowerRef.current.Right },
+          });
+        }
       }
     },
     [sendBouquetSync, sendFlowerSync],
@@ -539,7 +581,12 @@ export default function VideoCallRoom({
     if (localParticipant.id) {
       localParticipantIdRef.current = localParticipant.id;
       if (localParticipant.id !== bouquetManagerRef.current.getClientId()) {
-        bouquetManagerRef.current.setClientId(localParticipant.id, localParticipant.name || "You");
+        const stateChanged = bouquetManagerRef.current.setClientId(localParticipant.id, localParticipant.name || "You");
+        if (stateChanged) {
+          const newState = bouquetManagerRef.current.getLocalState();
+          localBouquetStateRef.current = newState;
+          setLocalBouquetState(newState);
+        }
       }
     }
   }, [localParticipant.id, localParticipant.name]);
@@ -547,35 +594,82 @@ export default function VideoCallRoom({
   // Recover or reset remote flowers & bouquet on connection state change
   useEffect(() => {
     if (remoteParticipant.connectionStatus === "connected") {
-      sendFlowerSync(
-        {
-          type: "STATE_REQ",
-          senderId: localParticipant.id,
-          timestamp: Date.now(),
-          seq: ++localSeqRef.current,
-        },
-        { reliable: true },
-      );
-      sendBouquetSync(bouquetManagerRef.current.createStateRequest(), { reliable: true });
+      const sendInitialState = () => {
+        sendFlowerSync(
+          {
+            type: "STATE_REQ",
+            senderId: localParticipant.id,
+            timestamp: Date.now(),
+            seq: ++localSeqRef.current,
+          },
+          { reliable: true },
+        );
+        sendBouquetSync(bouquetManagerRef.current.createStateRequest(), { reliable: true });
 
-      // If local state has custom composition settings, also announce them to peer
-      const curState = bouquetManagerRef.current.getState();
-      if (curState.activeCompositionMode === "single" || curState.customComposition || curState.customCatalog) {
-        sendBouquetSync(bouquetManagerRef.current.createStateSyncMessage(), { reliable: true });
-      }
+        // If local state has active hand flowers, proactively announce them to peer immediately
+        if (
+          localHandFlowerRef.current.Left.isSummoned ||
+          localHandFlowerRef.current.Right.isSummoned
+        ) {
+          sendFlowerSync(
+            {
+              type: "STATE_SYNC",
+              senderId: localParticipant.id,
+              timestamp: Date.now(),
+              seq: ++localSeqRef.current,
+              snapshot: {
+                Left: {
+                  flower: localHandFlowerRef.current.Left.flower,
+                  isSummoned: localHandFlowerRef.current.Left.isSummoned,
+                  anchor: localHandFlowerRef.current.Left.anchor,
+                },
+                Right: {
+                  flower: localHandFlowerRef.current.Right.flower,
+                  isSummoned: localHandFlowerRef.current.Right.isSummoned,
+                  anchor: localHandFlowerRef.current.Right.anchor,
+                },
+              },
+            },
+            { reliable: true },
+          );
+        }
+
+        // If local state has active contributions or custom composition settings, also announce them to peer
+        const curState = bouquetManagerRef.current.getLocalState();
+        if (
+          curState.contributions.length > 0 ||
+          curState.activeCompositionMode === "single" ||
+          curState.customComposition ||
+          curState.customCatalog
+        ) {
+          sendBouquetSync(bouquetManagerRef.current.createStateSyncMessage(), { reliable: true });
+        }
+      };
+
+      sendInitialState();
+      // Auto-recovery retry timers: ensure state is received even if early DataChannel packets were dropped
+      const retryTimer1 = setTimeout(sendInitialState, 400);
+      const retryTimer2 = setTimeout(sendInitialState, 1200);
+
+      return () => {
+        clearTimeout(retryTimer1);
+        clearTimeout(retryTimer2);
+      };
     } else {
       remoteHandFlowerRef.current = {
         Left: { flower: "lily", isSummoned: false, isDetected: false, anchor: null },
         Right: { flower: "lily", isSummoned: false, isDetected: false, anchor: null },
       };
-      setRemoteHandSelections({ ...remoteHandFlowerRef.current });
+      setRemoteHandSelections({
+        Left: { ...remoteHandFlowerRef.current.Left },
+        Right: { ...remoteHandFlowerRef.current.Right },
+      });
       remoteLastSeqRef.current = {};
       if (remoteParticipant.id) {
         const changed = bouquetManagerRef.current.handleRemoteDisconnect(remoteParticipant.id);
-        if (changed) {
-          const newState = bouquetManagerRef.current.getState();
-          sharedBouquetStateRef.current = newState;
-          setSharedBouquetState(newState);
+        if (changed || remoteBouquetStateRef.current) {
+          remoteBouquetStateRef.current = null;
+          setRemoteBouquetState(null);
         }
       }
     }
@@ -586,6 +680,7 @@ export default function VideoCallRoom({
   const [isInviteCopied, setIsInviteCopied] = useState<boolean>(false);
   const [localVideoEl, setLocalVideoEl] = useState<HTMLVideoElement | null>(null);
   const [isDebugActive, setIsDebugActive] = useState<boolean>(false);
+  const [isMobilePiPSwapped, setIsMobilePiPSwapped] = useState<boolean>(false);
 
   // ── User-Controlled Gesture Monitor Panel Visibility ──
   // Default: OFF on mobile (< 768px or portrait), ON on desktop (>= 768px)
@@ -637,7 +732,7 @@ export default function VideoCallRoom({
     handSelectionsRef.current = handSelections;
   }, [handSelections]);
 
-  const twoHandDetectorRef = useRef<TwoHandGestureDetector>(new TwoHandGestureDetector());
+  const twoHandDetectorRef = useRef<TwoHandGestureDetector>(new TwoHandGestureDetector({ minHoldFrames: 6 }));
   const leftPalmValidatorRef = useRef<PalmPoseValidator>(new PalmPoseValidator(3, 5));
   const rightPalmValidatorRef = useRef<PalmPoseValidator>(new PalmPoseValidator(3, 5));
   const lastCycleTimeRef = useRef<{ Left: number; Right: number }>({ Left: 0, Right: 0 });
@@ -671,6 +766,18 @@ export default function VideoCallRoom({
 
   const cycleHandFlower = useCallback(
     (side: "Left" | "Right") => {
+      // Lock check: While holding a bouquet, flower-type switching is locked
+      if (
+        bouquetManagerRef.current.isLocalHolding() ||
+        Boolean(
+          localBouquetStateRef.current?.isHolding &&
+          localBouquetStateRef.current?.isActive !== false &&
+          localBouquetStateRef.current?.contributions.length > 0
+        )
+      ) {
+        return;
+      }
+
       const now = Date.now();
       // Debounce: prevent rapid accidental switching (minimum 1000ms cooldown per hand)
       if (now - lastCycleTimeRef.current[side] < 1000) {
@@ -715,6 +822,82 @@ export default function VideoCallRoom({
     [handleTriggerAction, localParticipant.id, sendFlowerSync],
   );
 
+  const performOffering = useCallback(
+    (customAnchor?: TwoHandAnchor | null) => {
+      // If already holding a bouquet, locking prevents re-initiating or mutating flower type
+      if (
+        bouquetManagerRef.current.isLocalHolding() ||
+        Boolean(
+          localBouquetStateRef.current?.isHolding &&
+          localBouquetStateRef.current?.isActive !== false &&
+          localBouquetStateRef.current?.contributions.length > 0
+        )
+      ) {
+        return;
+      }
+
+      // Both Left and Right hand selections dynamically define the bouquet composition
+      const rightFlower: FlowerType = handSelectionsRef.current.Right.flower;
+      const leftFlower: FlowerType = handSelectionsRef.current.Left.flower;
+      const anchor: TwoHandAnchor = customAnchor || { x: 0.5, y: 0.65, span: 0.22 };
+
+      const { message } = bouquetManagerRef.current.contribute(
+        rightFlower,
+        anchor,
+        Date.now(),
+        leftFlower,
+      );
+      const newState = bouquetManagerRef.current.getLocalState();
+      localBouquetStateRef.current = newState;
+      setLocalBouquetState(newState);
+
+      sendBouquetSync(message, { reliable: true });
+
+      // Immediately dismiss both individual palm flowers so only the bouquet appears
+      leftPalmValidatorRef.current.reset();
+      rightPalmValidatorRef.current.reset();
+      localHandFlowerRef.current.Left.isSummoned = false;
+      localHandFlowerRef.current.Right.isSummoned = false;
+      localHandFlowerRef.current.Left.anchor = null;
+      localHandFlowerRef.current.Right.anchor = null;
+      setHandSelections((prev) => ({
+        Left: { ...prev.Left, isSummoned: false, anchor: null },
+        Right: { ...prev.Right, isSummoned: false, anchor: null },
+      }));
+
+      sendFlowerSync(
+        {
+          type: "DISMISS",
+          senderId: localParticipant.id,
+          hand: "Left",
+          timestamp: Date.now(),
+          seq: ++localSeqRef.current,
+        },
+        { reliable: true },
+      );
+      sendFlowerSync(
+        {
+          type: "DISMISS",
+          senderId: localParticipant.id,
+          hand: "Right",
+          timestamp: Date.now(),
+          seq: ++localSeqRef.current,
+        },
+        { reliable: true },
+      );
+
+      const flowerLabel = rightFlower === leftFlower
+        ? rightFlower.toUpperCase()
+        : `${rightFlower.toUpperCase()} & ${leftFlower.toUpperCase()}`;
+      handleTriggerAction(
+        "offer",
+        `Offered ${flowerLabel} to Bouquet 💐`,
+        rightFlower,
+      );
+    },
+    [handleTriggerAction, localParticipant.id, sendBouquetSync, sendFlowerSync],
+  );
+
   useEffect(() => {
     return () => {
       if (actionTimeoutRef.current) clearTimeout(actionTimeoutRef.current);
@@ -734,6 +917,14 @@ export default function VideoCallRoom({
 
       const prevLeft = handSelectionsRef.current.Left;
       const prevRight = handSelectionsRef.current.Right;
+
+      const isHoldingBouquet =
+        bouquetManagerRef.current.isLocalHolding() ||
+        Boolean(
+          localBouquetStateRef.current?.isHolding &&
+          localBouquetStateRef.current?.isActive !== false &&
+          localBouquetStateRef.current?.contributions.length > 0
+        );
 
       // Map hands deterministically by stabilized handedness
       for (let i = 0; i < result.hands.length; i++) {
@@ -768,7 +959,11 @@ export default function VideoCallRoom({
           leftAnchor = anchor;
           isLeftSummoned = pose.isValid;
           leftPoseData = pose;
-          if (hand.gesture?.name === "CLOSED_FIST" && hand.gesture?.justTriggered) {
+          if (
+            !isHoldingBouquet &&
+            hand.gesture?.name === "CLOSED_FIST" &&
+            hand.gesture?.justTriggered
+          ) {
             cycleHandFlower("Left");
           }
         } else {
@@ -776,7 +971,11 @@ export default function VideoCallRoom({
           rightAnchor = anchor;
           isRightSummoned = pose.isValid;
           rightPoseData = pose;
-          if (hand.gesture?.name === "CLOSED_FIST" && hand.gesture?.justTriggered) {
+          if (
+            !isHoldingBouquet &&
+            hand.gesture?.name === "CLOSED_FIST" &&
+            hand.gesture?.justTriggered
+          ) {
             cycleHandFlower("Right");
           }
         }
@@ -797,11 +996,7 @@ export default function VideoCallRoom({
         setIsOfferingDetected(thStatus.isProximityDetected);
       }
 
-      if (thStatus.justTriggered) {
-        // Both Left and Right hand selections dynamically define the bouquet composition
-        const rightFlower: FlowerType = handSelectionsRef.current.Right.flower;
-        const leftFlower: FlowerType = handSelectionsRef.current.Left.flower;
-
+      if (thStatus.justTriggered && !isHoldingBouquet) {
         const anchor: TwoHandAnchor = thStatus.anchorPoint
           ? {
             x: thStatus.anchorPoint.x,
@@ -809,63 +1004,8 @@ export default function VideoCallRoom({
             z: thStatus.anchorPoint.z,
             span: thStatus.distance ? thStatus.distance.palmDist : 0.22,
           }
-          : { x: 0.5, y: 0.6, span: 0.22 };
-
-        const { message } = bouquetManagerRef.current.contribute(
-          rightFlower,
-          anchor,
-          Date.now(),
-          leftFlower,
-        );
-        const newState = bouquetManagerRef.current.getState();
-        sharedBouquetStateRef.current = newState;
-        setSharedBouquetState(newState);
-
-        sendBouquetSync(message, { reliable: true });
-
-        // Immediately dismiss both individual palm flowers so only the bouquet appears
-        leftPalmValidatorRef.current.reset();
-        rightPalmValidatorRef.current.reset();
-        isLeftSummoned = false;
-        isRightSummoned = false;
-        localHandFlowerRef.current.Left.isSummoned = false;
-        localHandFlowerRef.current.Right.isSummoned = false;
-        localHandFlowerRef.current.Left.anchor = null;
-        localHandFlowerRef.current.Right.anchor = null;
-        setHandSelections((prev) => ({
-          Left: { ...prev.Left, isSummoned: false, anchor: null },
-          Right: { ...prev.Right, isSummoned: false, anchor: null },
-        }));
-
-        sendFlowerSync(
-          {
-            type: "DISMISS",
-            senderId: localParticipant.id,
-            hand: "Left",
-            timestamp: Date.now(),
-            seq: ++localSeqRef.current,
-          },
-          { reliable: true },
-        );
-        sendFlowerSync(
-          {
-            type: "DISMISS",
-            senderId: localParticipant.id,
-            hand: "Right",
-            timestamp: Date.now(),
-            seq: ++localSeqRef.current,
-          },
-          { reliable: true },
-        );
-
-        const flowerLabel = rightFlower === leftFlower
-          ? rightFlower.toUpperCase()
-          : `${rightFlower.toUpperCase()} & ${leftFlower.toUpperCase()}`;
-        handleTriggerAction(
-          "offer",
-          `Offered ${flowerLabel} to Bouquet 💐`,
-          rightFlower,
-        );
+          : { x: 0.5, y: 0.65, span: 0.22 };
+        performOffering(anchor);
       }
 
       // Holding lifecycle & continuous hand movement synchronization
@@ -884,28 +1024,28 @@ export default function VideoCallRoom({
             };
             const moveMsg = bouquetManagerRef.current.setHolderAnchor(moveAnchor, true, nowMoveTs);
             if (moveMsg) {
-              const newState = bouquetManagerRef.current.getState();
-              sharedBouquetStateRef.current = newState;
-              setSharedBouquetState(newState);
+              const newState = bouquetManagerRef.current.getLocalState();
+              localBouquetStateRef.current = newState;
+              setLocalBouquetState(newState);
               sendBouquetSync(moveMsg, { reliable: false });
             }
           }
         }
       } else {
-        // Hands separated or left view: apply release hysteresis (24 frames ~800ms to tolerate mobile tracking jitter)
+        // Hands separated or left view: apply release grace period (8 frames ~250ms to tolerate momentary tracking jitter)
         consecutiveNoHandsFramesRef.current++;
         if (
-          consecutiveNoHandsFramesRef.current >= 24 &&
+          consecutiveNoHandsFramesRef.current >= 8 &&
           bouquetManagerRef.current.isLocalHolder() &&
-          sharedBouquetStateRef.current.isHolding
+          localBouquetStateRef.current?.isActive &&
+          localBouquetStateRef.current.contributions.length > 0
         ) {
-          const releaseMsg = bouquetManagerRef.current.setHolderHolding(false);
-          if (releaseMsg) {
-            const newState = bouquetManagerRef.current.getState();
-            sharedBouquetStateRef.current = newState;
-            setSharedBouquetState(newState);
-            sendBouquetSync(releaseMsg, { reliable: false });
-          }
+          const clearMsg = bouquetManagerRef.current.clearBouquet();
+          const newState = bouquetManagerRef.current.getLocalState();
+          localBouquetStateRef.current = newState;
+          setLocalBouquetState(newState);
+          sendBouquetSync(clearMsg, { reliable: true });
+          twoHandDetectorRef.current.reset();
         }
       }
 
@@ -920,10 +1060,12 @@ export default function VideoCallRoom({
         setTwoHandTelemetry(result.hands && result.hands.length >= 2 ? thStatus : null);
       }
 
-      // If actively holding the bouquet, suppress individual palm flowers completely
-      const isActivelyHoldingBouquet =
-        Boolean(bouquetManagerRef.current.isLocalHolder() && sharedBouquetStateRef.current.isHolding);
-      if (isActivelyHoldingBouquet) {
+      // If bouquet is active, suppress individual palm flowers completely
+      const isBouquetActive = Boolean(
+        localBouquetStateRef.current?.isActive &&
+        localBouquetStateRef.current.contributions.length > 0
+      );
+      if (isBouquetActive) {
         isLeftSummoned = false;
         isRightSummoned = false;
         leftPalmValidatorRef.current.reset();
@@ -1014,13 +1156,16 @@ export default function VideoCallRoom({
       }
 
       // Throttled movement broadcasts (~20fps) when flowers are summoned
+      // Includes 4Hz stationary heartbeat so newly joined or recovering peers receive state immediately
       const now = Date.now();
       if (isLeftSummoned && leftAnchor) {
         const lastTime = lastMoveSendTimeRef.current.Left;
         const lastPos = lastMovePosRef.current.Left;
         const dx = lastPos ? leftAnchor.x - lastPos.x : 1;
         const dy = lastPos ? leftAnchor.y - lastPos.y : 1;
-        if (now - lastTime >= 50 && dx * dx + dy * dy >= 0.000004) {
+        const hasMoved = dx * dx + dy * dy >= 0.000004;
+        const isHeartbeat = now - lastTime >= 250;
+        if ((now - lastTime >= 50 && hasMoved) || isHeartbeat) {
           lastMoveSendTimeRef.current.Left = now;
           lastMovePosRef.current.Left = { x: leftAnchor.x, y: leftAnchor.y };
           sendFlowerSync(
@@ -1028,6 +1173,8 @@ export default function VideoCallRoom({
               type: "MOVE",
               senderId: localParticipant.id,
               hand: "Left",
+              flower: curLeftFlower,
+              isSummoned: true,
               anchor: leftAnchor,
               timestamp: now,
               seq: ++localSeqRef.current,
@@ -1042,7 +1189,9 @@ export default function VideoCallRoom({
         const lastPos = lastMovePosRef.current.Right;
         const dx = lastPos ? rightAnchor.x - lastPos.x : 1;
         const dy = lastPos ? rightAnchor.y - lastPos.y : 1;
-        if (now - lastTime >= 50 && dx * dx + dy * dy >= 0.000004) {
+        const hasMoved = dx * dx + dy * dy >= 0.000004;
+        const isHeartbeat = now - lastTime >= 250;
+        if ((now - lastTime >= 50 && hasMoved) || isHeartbeat) {
           lastMoveSendTimeRef.current.Right = now;
           lastMovePosRef.current.Right = { x: rightAnchor.x, y: rightAnchor.y };
           sendFlowerSync(
@@ -1050,6 +1199,8 @@ export default function VideoCallRoom({
               type: "MOVE",
               senderId: localParticipant.id,
               hand: "Right",
+              flower: curRightFlower,
+              isSummoned: true,
               anchor: rightAnchor,
               timestamp: now,
               seq: ++localSeqRef.current,
@@ -1086,7 +1237,7 @@ export default function VideoCallRoom({
         setHandSelections(nextState);
       }
     },
-    [cycleHandFlower, handleTriggerAction, localParticipant.id, sendBouquetSync, sendFlowerSync],
+    [cycleHandFlower, handleTriggerAction, localParticipant.id, performOffering, sendBouquetSync, sendFlowerSync],
   );
 
   // MediaPipe Hand Tracking (Active ONLY within Video Call Room)
@@ -1137,15 +1288,17 @@ export default function VideoCallRoom({
     onReturnToGarden();
   }, [disconnect, onReturnToGarden]);
 
-  // ── Shared Bouquet Holder Routing (Phase 4 Milestone 3C) ──
-  const localClientId = localParticipant?.id || "local-user";
-  const isLocalHolder = Boolean(
-    sharedBouquetState.holderId && sharedBouquetState.holderId === localClientId,
+  // ── Participant-Owned Bouquet Routing ──
+  const isLocalBouquetActive = Boolean(
+    localBouquetState?.contributions &&
+    localBouquetState.contributions.length > 0 &&
+    localBouquetState.isActive !== false,
   );
-  const hasContributions = sharedBouquetState.contributions.length > 0;
-  const isLocalBouquetHolder = hasContributions && isLocalHolder;
-  const isRemoteBouquetHolder =
-    hasContributions && !isLocalHolder && sharedBouquetState.holderId !== null;
+  const isRemoteBouquetActive = Boolean(
+    remoteBouquetState?.contributions &&
+    remoteBouquetState.contributions.length > 0 &&
+    remoteBouquetState.isActive !== false,
+  );
 
   return (
     <div
@@ -1241,16 +1394,14 @@ export default function VideoCallRoom({
             onClick={toggleGestureMonitor}
             title={showGestureMonitor ? "Hide Gesture Monitor HUD" : "Show Gesture Monitor HUD"}
             aria-label={showGestureMonitor ? "Hide Gesture Monitor" : "Show Gesture Monitor"}
-            className={`hidden md:flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-colors cursor-pointer ${
-              showGestureMonitor
-                ? "border-[rgba(253,203,110,0.35)] bg-[rgba(253,203,110,0.15)] text-[var(--accent-gold)]"
-                : "border-[rgba(255,255,255,0.12)] bg-[rgba(255,255,255,0.04)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-            }`}
+            className={`hidden md:flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-colors cursor-pointer ${showGestureMonitor
+              ? "border-[rgba(253,203,110,0.35)] bg-[rgba(253,203,110,0.15)] text-[var(--accent-gold)]"
+              : "border-[rgba(255,255,255,0.12)] bg-[rgba(255,255,255,0.04)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              }`}
           >
             <span
-              className={`h-1.5 w-1.5 rounded-full ${
-                showGestureMonitor ? "bg-emerald-400" : "bg-neutral-500"
-              }`}
+              className={`h-1.5 w-1.5 rounded-full ${showGestureMonitor ? "bg-emerald-400" : "bg-neutral-500"
+                }`}
             />
             <span>Gesture Monitor</span>
           </button>
@@ -1302,119 +1453,181 @@ export default function VideoCallRoom({
       )}
 
       {/* ── Phase 4 Milestone 1: Gesture & Interaction Diagnostic HUD ── */}
-      <div className="z-30 mb-1 flex items-center justify-center shrink-0">
-        <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-3 rounded-full border border-[rgba(253,203,110,0.25)] bg-[rgba(10,6,18,0.7)] px-3 sm:px-4 py-1 text-[11px] sm:text-xs text-[var(--text-secondary)] shadow-lg backdrop-blur-md select-none transition-all">
-          {/* ── Left Hand Badge ── */}
-          <div className="flex items-center gap-1.5">
-            <span className="text-[10px] uppercase font-semibold text-[var(--text-muted)] tracking-wider">
-              Left:
-            </span>
-            {handSelections.Left.isDetected ? (
-              <button
-                type="button"
-                className="flex items-center gap-1 cursor-pointer bg-transparent border-0 p-0 text-inherit hover:opacity-80 transition-opacity"
-                title="Left Hand · Click or Closed Fist ✊ to cycle"
-                onClick={() => cycleHandFlower("Left")}
-              >
-                <span>{FLOWER_EMOJIS[handSelections.Left.flower]}</span>
-                <span className="font-medium uppercase tracking-wider text-[var(--accent-gold)]">
-                  {handSelections.Left.flower}
+      {(() => {
+        const isLocalHolding = Boolean(
+          localBouquetState?.isHolding &&
+          localBouquetState?.isActive !== false &&
+          localBouquetState?.contributions.length > 0
+        );
+        return (
+          <div className="z-30 mb-1 flex items-center justify-center shrink-0">
+            <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-3 rounded-full border border-[rgba(253,203,110,0.25)] bg-[rgba(10,6,18,0.7)] px-3 sm:px-4 py-1 text-[11px] sm:text-xs text-[var(--text-secondary)] shadow-lg backdrop-blur-md select-none transition-all">
+              {/* ── Left Hand Badge ── */}
+              <div className="flex items-center gap-1.5">
+                <span className="text-[10px] uppercase font-semibold text-[var(--text-muted)] tracking-wider">
+                  Left:
                 </span>
-                <span
-                  className={`inline-block h-1.5 w-1.5 rounded-full ml-0.5 ${handSelections.Left.isSummoned
-                    ? "bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.9)]"
-                    : "bg-neutral-600"
+                {handSelections.Left.isDetected ? (
+                  <button
+                    type="button"
+                    disabled={isLocalHolding}
+                    className={`flex items-center gap-1 bg-transparent border-0 p-0 text-inherit transition-opacity ${
+                      isLocalHolding
+                        ? "cursor-not-allowed opacity-60"
+                        : "cursor-pointer hover:opacity-80"
                     }`}
-                  title={handSelections.Left.isSummoned ? "Summoned" : "Dormant"}
-                />
-                <span className="text-[9px] text-[var(--text-muted)] hidden md:inline">
-                  {handSelections.Left.isSummoned ? "✨" : "(✊)"}
-                </span>
-              </button>
-            ) : (
-              <span className="text-[10px] text-[var(--text-muted)] italic opacity-60">
-                (Not Detected)
-              </span>
-            )}
-          </div>
-
-          <span className="text-[rgba(255,255,255,0.2)]">|</span>
-
-          {/* ── Right Hand Badge ── */}
-          <div className="flex items-center gap-1.5">
-            <span className="text-[10px] uppercase font-semibold text-[var(--text-muted)] tracking-wider">
-              Right:
-            </span>
-            {handSelections.Right.isDetected ? (
-              <button
-                type="button"
-                className="flex items-center gap-1 cursor-pointer bg-transparent border-0 p-0 text-inherit hover:opacity-80 transition-opacity"
-                title="Right Hand · Click or Closed Fist ✊ to cycle"
-                onClick={() => cycleHandFlower("Right")}
-              >
-                <span>{FLOWER_EMOJIS[handSelections.Right.flower]}</span>
-                <span className="font-medium uppercase tracking-wider text-[var(--accent-gold)]">
-                  {handSelections.Right.flower}
-                </span>
-                <span
-                  className={`inline-block h-1.5 w-1.5 rounded-full ml-0.5 ${handSelections.Right.isSummoned
-                    ? "bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.9)]"
-                    : "bg-neutral-600"
-                    }`}
-                  title={handSelections.Right.isSummoned ? "Summoned" : "Dormant"}
-                />
-                <span className="text-[9px] text-[var(--text-muted)] hidden md:inline">
-                  {handSelections.Right.isSummoned ? "✨" : "(✊)"}
-                </span>
-              </button>
-            ) : (
-              <span className="text-[10px] text-[var(--text-muted)] italic opacity-60">
-                (Not Detected)
-              </span>
-            )}
-          </div>
-
-          <span className="text-[rgba(255,255,255,0.2)]">|</span>
-
-          {/* ── Two-Hand Offering Status ── */}
-          <div
-            className="flex items-center gap-1.5"
-            title={
-              isOfferingDetected
-                ? "Both hands together in offering pose"
-
-                : "Bring both hands together to offer to bouquet"
-            }
-          >
-            <span
-              className={`h-2 w-2 rounded-full transition-colors ${isOfferingDetected
-                ? "bg-[var(--accent-rose)] animate-pulse shadow-[0_0_8px_rgba(232,67,147,0.8)]"
-                : "bg-neutral-600"
-                }`}
-            />
-            <span
-              className={
-                isOfferingDetected
-                  ? "text-[var(--accent-rose)] font-medium"
-                  : "text-[var(--text-muted)]"
-              }
-            >
-              {isOfferingDetected ? "👐 Offering" : "Hands Apart"}
-            </span>
-          </div>
-
-          {/* ── Triggered Action Toast Banner ── */}
-          {lastAction && (
-            <>
-              <span className="text-[rgba(255,255,255,0.2)]">|</span>
-              <div className="flex items-center gap-1.5 rounded-full bg-[rgba(253,203,110,0.15)] border border-[rgba(253,203,110,0.35)] px-2.5 py-0.5 text-[10px] sm:text-[11px] text-[var(--accent-gold)] font-medium animate-fade-in shadow-sm">
-                <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent-gold)] animate-ping" />
-                <span>{lastAction.message}</span>
+                    title={
+                      isLocalHolding
+                        ? "Left Hand · Flower type locked while holding bouquet 🔒"
+                        : "Left Hand · Click or Closed Fist ✊ to cycle"
+                    }
+                    onClick={() => {
+                      if (!isLocalHolding) {
+                        cycleHandFlower("Left");
+                      }
+                    }}
+                  >
+                    <span>{FLOWER_EMOJIS[handSelections.Left.flower]}</span>
+                    <span className="font-medium uppercase tracking-wider text-[var(--accent-gold)]">
+                      {handSelections.Left.flower}
+                    </span>
+                    {isLocalHolding && (
+                      <span className="text-[10px] ml-0.5 opacity-80" title="Locked while holding bouquet">
+                        🔒
+                      </span>
+                    )}
+                    <span
+                      className={`inline-block h-1.5 w-1.5 rounded-full ml-0.5 ${
+                        handSelections.Left.isSummoned
+                          ? "bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.9)]"
+                          : "bg-neutral-600"
+                      }`}
+                      title={handSelections.Left.isSummoned ? "Summoned" : "Dormant"}
+                    />
+                    <span className="text-[9px] text-[var(--text-muted)] hidden md:inline">
+                      {isLocalHolding ? "(🔒)" : handSelections.Left.isSummoned ? "✨" : "(✊)"}
+                    </span>
+                  </button>
+                ) : (
+                  <span className="text-[10px] text-[var(--text-muted)] italic opacity-60">
+                    (Not Detected)
+                  </span>
+                )}
               </div>
-            </>
-          )}
-        </div>
-      </div>
+
+              <span className="text-[rgba(255,255,255,0.2)]">|</span>
+
+              {/* ── Right Hand Badge ── */}
+              <div className="flex items-center gap-1.5">
+                <span className="text-[10px] uppercase font-semibold text-[var(--text-muted)] tracking-wider">
+                  Right:
+                </span>
+                {handSelections.Right.isDetected ? (
+                  <button
+                    type="button"
+                    disabled={isLocalHolding}
+                    className={`flex items-center gap-1 bg-transparent border-0 p-0 text-inherit transition-opacity ${
+                      isLocalHolding
+                        ? "cursor-not-allowed opacity-60"
+                        : "cursor-pointer hover:opacity-80"
+                    }`}
+                    title={
+                      isLocalHolding
+                        ? "Right Hand · Flower type locked while holding bouquet 🔒"
+                        : "Right Hand · Click or Closed Fist ✊ to cycle"
+                    }
+                    onClick={() => {
+                      if (!isLocalHolding) {
+                        cycleHandFlower("Right");
+                      }
+                    }}
+                  >
+                    <span>{FLOWER_EMOJIS[handSelections.Right.flower]}</span>
+                    <span className="font-medium uppercase tracking-wider text-[var(--accent-gold)]">
+                      {handSelections.Right.flower}
+                    </span>
+                    {isLocalHolding && (
+                      <span className="text-[10px] ml-0.5 opacity-80" title="Locked while holding bouquet">
+                        🔒
+                      </span>
+                    )}
+                    <span
+                      className={`inline-block h-1.5 w-1.5 rounded-full ml-0.5 ${
+                        handSelections.Right.isSummoned
+                          ? "bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.9)]"
+                          : "bg-neutral-600"
+                      }`}
+                      title={handSelections.Right.isSummoned ? "Summoned" : "Dormant"}
+                    />
+                    <span className="text-[9px] text-[var(--text-muted)] hidden md:inline">
+                      {isLocalHolding ? "(🔒)" : handSelections.Right.isSummoned ? "✨" : "(✊)"}
+                    </span>
+                  </button>
+                ) : (
+                  <span className="text-[10px] text-[var(--text-muted)] italic opacity-60">
+                    (Not Detected)
+                  </span>
+                )}
+              </div>
+
+              <span className="text-[rgba(255,255,255,0.2)]">|</span>
+
+              {/* ── Two-Hand Offering Status ── */}
+              <button
+                type="button"
+                disabled={isLocalHolding}
+                className={`flex items-center gap-1.5 bg-transparent border-0 p-0 text-inherit transition-opacity ${
+                  isLocalHolding ? "cursor-default opacity-85" : "cursor-pointer hover:opacity-85"
+                }`}
+                title={
+                  isLocalHolding
+                    ? "Holding bouquet · Flower type locked 💐🔒"
+                    : isOfferingDetected
+                      ? "Both hands together in offering pose · Click to offer flowers to bouquet 💐"
+                      : "Bring both hands together or click to offer flowers to bouquet 💐"
+                }
+                onClick={() => {
+                  if (!isLocalHolding) {
+                    performOffering();
+                  }
+                }}
+              >
+                <span
+                  className={`h-2 w-2 rounded-full transition-colors ${
+                    isLocalHolding
+                      ? "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]"
+                      : isOfferingDetected
+                        ? "bg-[var(--accent-rose)] animate-pulse shadow-[0_0_8px_rgba(232,67,147,0.8)]"
+                        : "bg-neutral-600"
+                  }`}
+                />
+                <span
+                  className={
+                    isLocalHolding
+                      ? "text-emerald-400 font-medium"
+                      : isOfferingDetected
+                        ? "text-[var(--accent-rose)] font-medium"
+                        : "text-[var(--text-muted)] hover:text-[var(--accent-rose)]"
+                  }
+                >
+                  {isLocalHolding ? "💐 Holding" : isOfferingDetected ? "👐 Offering" : "Hands Apart"}
+                </span>
+              </button>
+
+              {/* ── Triggered Action Toast Banner ── */}
+              {lastAction && (
+                <>
+                  <span className="text-[rgba(255,255,255,0.2)]">|</span>
+                  <div className="flex items-center gap-1.5 rounded-full bg-[rgba(253,203,110,0.15)] border border-[rgba(253,203,110,0.35)] px-2.5 py-0.5 text-[10px] sm:text-[11px] text-[var(--accent-gold)] font-medium animate-fade-in shadow-sm">
+                    <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent-gold)] animate-ping" />
+                    <span>{lastAction.message}</span>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* ── Real-Time Palm Pose Validation Telemetry HUD (Measurable Diagnostics) ── */}
       {showGestureMonitor && (palmTelemetry.Left || palmTelemetry.Right || twoHandTelemetry) && (
@@ -1541,67 +1754,72 @@ export default function VideoCallRoom({
       <main className="relative flex-1 w-full max-w-6xl flex items-center justify-center min-h-0 min-w-0 py-1 sm:py-2 overflow-hidden box-border">
         {layout === "desktop" ? (
           /* ── Laptop/Desktop — Layout A: Side-by-Side Equal Importance ─── */
-          <div className="grid h-full w-full max-w-full grid-cols-1 md:grid-cols-2 gap-3 sm:gap-4 lg:gap-6 items-center justify-center min-w-0 overflow-hidden">
+          <div className="grid h-full w-full max-w-full grid-cols-2 gap-2 sm:gap-4 lg:gap-6 items-center justify-center min-w-0 overflow-hidden">
             {/* Local participant */}
             <VideoParticipantPanel
               participant={localParticipant}
-              className={`h-full w-full max-w-full min-h-[140px] ${
-                showGestureMonitor ? "max-h-[72vh]" : "max-h-[82vh]"
-              } md:aspect-auto`}
+              className={`h-full w-full max-w-full min-h-[140px] ${showGestureMonitor ? "max-h-[72vh]" : "max-h-[82vh]"
+                } md:aspect-auto`}
               onVideoRef={setLocalVideoEl}
               latestTrackingResultRef={latestResultRef}
               isDebugActive={isDebugActive}
               handFlowerState={handSelections}
               handFlowerStateRef={localHandFlowerRef}
-              sharedBouquetState={sharedBouquetState}
-              sharedBouquetStateRef={sharedBouquetStateRef}
-              isBouquetHolder={isLocalBouquetHolder}
+              sharedBouquetState={localBouquetState}
+              sharedBouquetStateRef={localBouquetStateRef}
+              isBouquetHolder={isLocalBouquetActive}
             />
             {/* Remote participant */}
             <VideoParticipantPanel
               participant={remoteParticipant}
-              className={`h-full w-full max-w-full min-h-[140px] ${
-                showGestureMonitor ? "max-h-[72vh]" : "max-h-[82vh]"
-              } md:aspect-auto`}
+              className={`h-full w-full max-w-full min-h-[140px] ${showGestureMonitor ? "max-h-[72vh]" : "max-h-[82vh]"
+                } md:aspect-auto`}
               onCopyInvite={handleShareInvite}
               isInviteCopied={isInviteCopied}
               handFlowerState={remoteHandSelections}
               handFlowerStateRef={remoteHandFlowerRef}
-              sharedBouquetState={sharedBouquetState}
-              sharedBouquetStateRef={sharedBouquetStateRef}
-              isBouquetHolder={isRemoteBouquetHolder}
+              sharedBouquetState={remoteBouquetState}
+              sharedBouquetStateRef={remoteBouquetStateRef}
+              isBouquetHolder={isRemoteBouquetActive}
             />
           </div>
         ) : (
-          /* ── Mobile — Layout B: Primary Partner + Floating PiP ───────── */
+          /* ── Mobile — Layout B: Primary View + Floating PiP (Tap to Swap) ───────── */
           <div className="relative h-full w-full max-w-full flex items-center justify-center overflow-hidden rounded-2xl sm:rounded-3xl border border-[rgba(253,203,110,0.1)] min-w-0">
-            {/* Primary View: Partner */}
+            {/* Primary View */}
             <VideoParticipantPanel
-              participant={remoteParticipant}
+              participant={isMobilePiPSwapped ? localParticipant : remoteParticipant}
               className="h-full w-full max-w-full"
-              onCopyInvite={handleShareInvite}
-              isInviteCopied={isInviteCopied}
-              handFlowerState={remoteHandSelections}
-              handFlowerStateRef={remoteHandFlowerRef}
-              sharedBouquetState={sharedBouquetState}
-              sharedBouquetStateRef={sharedBouquetStateRef}
-              isBouquetHolder={isRemoteBouquetHolder}
+              onCopyInvite={isMobilePiPSwapped ? undefined : handleShareInvite}
+              isInviteCopied={isMobilePiPSwapped ? undefined : isInviteCopied}
+              onVideoRef={isMobilePiPSwapped ? setLocalVideoEl : undefined}
+              latestTrackingResultRef={isMobilePiPSwapped ? latestResultRef : undefined}
+              isDebugActive={isMobilePiPSwapped ? isDebugActive : undefined}
+              handFlowerState={isMobilePiPSwapped ? handSelections : remoteHandSelections}
+              handFlowerStateRef={isMobilePiPSwapped ? localHandFlowerRef : remoteHandFlowerRef}
+              sharedBouquetState={isMobilePiPSwapped ? localBouquetState : remoteBouquetState}
+              sharedBouquetStateRef={isMobilePiPSwapped ? localBouquetStateRef : remoteBouquetStateRef}
+              isBouquetHolder={isMobilePiPSwapped ? isLocalBouquetActive : isRemoteBouquetActive}
             />
 
-            {/* Floating Picture-in-Picture: Local User */}
-            <div className="absolute top-3 right-3 sm:top-5 sm:right-5 z-20 w-24 h-36 sm:w-36 sm:h-52 shadow-2xl">
+            {/* Floating Picture-in-Picture: Tap to Swap */}
+            <div
+              onClick={() => setIsMobilePiPSwapped((prev) => !prev)}
+              title="Click to swap view"
+              className="absolute top-3 right-3 sm:top-5 sm:right-5 z-20 w-24 h-36 sm:w-36 sm:h-52 shadow-2xl cursor-pointer transition-transform hover:scale-105 active:scale-95"
+            >
               <VideoParticipantPanel
-                participant={localParticipant}
+                participant={isMobilePiPSwapped ? remoteParticipant : localParticipant}
                 className="h-full w-full"
                 isFloating={true}
-                onVideoRef={setLocalVideoEl}
-                latestTrackingResultRef={latestResultRef}
-                isDebugActive={isDebugActive}
-                handFlowerState={handSelections}
-                handFlowerStateRef={localHandFlowerRef}
-                sharedBouquetState={sharedBouquetState}
-                sharedBouquetStateRef={sharedBouquetStateRef}
-                isBouquetHolder={isLocalBouquetHolder}
+                onVideoRef={!isMobilePiPSwapped ? setLocalVideoEl : undefined}
+                latestTrackingResultRef={!isMobilePiPSwapped ? latestResultRef : undefined}
+                isDebugActive={!isMobilePiPSwapped ? isDebugActive : undefined}
+                handFlowerState={!isMobilePiPSwapped ? handSelections : remoteHandSelections}
+                handFlowerStateRef={!isMobilePiPSwapped ? localHandFlowerRef : remoteHandFlowerRef}
+                sharedBouquetState={!isMobilePiPSwapped ? localBouquetState : remoteBouquetState}
+                sharedBouquetStateRef={!isMobilePiPSwapped ? localBouquetStateRef : remoteBouquetStateRef}
+                isBouquetHolder={!isMobilePiPSwapped ? isLocalBouquetActive : isRemoteBouquetActive}
               />
             </div>
           </div>

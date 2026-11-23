@@ -187,6 +187,7 @@ export const BouquetPreviewStudio: React.FC = () => {
   const catalogRef = useRef(catalog);
   const visibilityModeRef = useRef<FlowerVisibilityMode>(visibilityMode);
   const transformModeRef = useRef<TransformMode>(transformMode);
+  const enableSwayRef = useRef<boolean>(enableSway);
 
   useEffect(() => {
     selectedSlotIndexRef.current = selectedSlotIndex;
@@ -207,6 +208,10 @@ export const BouquetPreviewStudio: React.FC = () => {
   useEffect(() => {
     transformModeRef.current = transformMode;
   }, [transformMode]);
+
+  useEffect(() => {
+    enableSwayRef.current = enableSway;
+  }, [enableSway]);
 
   // Close header dropdown menus on outside pointerdown / touchstart or Escape
   useEffect(() => {
@@ -1179,6 +1184,15 @@ export const BouquetPreviewStudio: React.FC = () => {
       isTransformDragging = isDragging;
       orbitRef.current.isDragging = !isDragging && orbitRef.current.isDragging;
 
+      // When dragging begins, immediately zero the sway deflection on the active slot
+      if (isDragging && selectedSlotIndexRef.current !== null) {
+        const slots = composer.getSlots();
+        const activeInst = slots[selectedSlotIndexRef.current];
+        if (activeInst?.swayGroup) {
+          activeInst.swayGroup.rotation.set(0, 0, 0);
+        }
+      }
+
       // On drag release, commit state to undo stack
       const currentSlotIdx = selectedSlotIndexRef.current;
       if (!isDragging && currentSlotIdx !== null) {
@@ -1313,7 +1327,8 @@ export const BouquetPreviewStudio: React.FC = () => {
       const dt = Math.min((now - lastTime) / 1000, 0.1);
       lastTime = now;
 
-      if (enableSway && !orbitRef.current.isDragging && !isTransformDragging) {
+      const isSwayOn = enableSwayRef.current;
+      if (isSwayOn && !orbitRef.current.isDragging && !isTransformDragging) {
         autoYaw += dt * 0.25;
       }
 
@@ -1324,7 +1339,7 @@ export const BouquetPreviewStudio: React.FC = () => {
       composer.group.rotation.x = effectivePitch;
       composer.group.rotation.y = effectiveYaw;
       composer.group.position.x = orbitRef.current.panX;
-      composer.group.position.y = -orbitRef.current.panY + Math.sin(now * 0.0018) * (enableSway ? 2.0 : 0);
+      composer.group.position.y = -orbitRef.current.panY + Math.sin(now * 0.0018) * (isSwayOn ? 2.0 : 0);
       composer.group.scale.setScalar(currentZoom);
 
       collisionGroup.rotation.x = effectivePitch;
@@ -1332,6 +1347,14 @@ export const BouquetPreviewStudio: React.FC = () => {
       collisionGroup.position.x = orbitRef.current.panX;
       collisionGroup.position.y = composer.group.position.y;
       collisionGroup.scale.setScalar(currentZoom);
+
+      // Stage 2: Individual flower cantilever sway & secondary greenery/ribbon motion
+      composer.update(now * 0.001, {
+        enableIndividualSway: isSwayOn,
+        swayIntensity: 0.85,
+        enableSecondaryMotion: true,
+        pausedSlotIndex: isTransformDragging ? selectedSlotIndexRef.current : null,
+      });
 
       // Keep selection indicator in sync with the dynamically selected bloom
       const currentSlotIdx = selectedSlotIndexRef.current;
@@ -1544,6 +1567,13 @@ export const BouquetPreviewStudio: React.FC = () => {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [webglRetryKey]); // Run Three.js setup once on mount or upon retry
+
+  // Sync individual bouquet sway reset when turned OFF
+  useEffect(() => {
+    if (!enableSway && composerRef.current) {
+      composerRef.current.resetIndividualSway();
+    }
+  }, [enableSway]);
 
   // Sync TransformControls settings
   useEffect(() => {

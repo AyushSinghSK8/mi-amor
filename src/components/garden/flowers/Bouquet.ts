@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { FlowerModel, FlowerType } from "./types";
 import { createFlowerModel } from "./FlowerFactory";
-import { BouquetContribution } from "../../../lib/call/bouquetSyncTypes";
+import { BouquetContribution, BouquetSlotAssignment } from "../../../lib/call/bouquetSyncTypes";
 import { getSharpDotTexture, getSoftGlowTexture, srgbToLinear } from "./baseUtils";
 import {
   BouquetCompositionConfig,
@@ -156,13 +156,121 @@ export interface SharedBouquetOptions {
   baseScale?: number;
   enableSway?: boolean;
   minVisualCount?: number;
+  enableIndividualSway?: boolean;
 }
+
+export interface BouquetSwayUpdateOptions {
+  enableIndividualSway?: boolean;
+  swayIntensity?: number;
+  enableSecondaryMotion?: boolean;
+  pausedSlotIndex?: number | null;
+}
+
+export interface SlotHarmonicProfile {
+  freqPitch: number;
+  ampPitch: number;
+  phasePitch: number;
+  freqRoll: number;
+  ampRoll: number;
+  phaseRoll: number;
+  freqYaw: number;
+  ampYaw: number;
+  phaseYaw: number;
+}
+
+export const SLOT_HARMONICS: Record<number, SlotHarmonicProfile> = {
+  // Slot 0: Focal (front center, grounded stability, slow majestic nodding)
+  0: {
+    freqPitch: 0.55,
+    ampPitch: 0.038,
+    phasePitch: 0.0,
+    freqRoll: 0.42,
+    ampRoll: 0.026,
+    phaseRoll: 0.8,
+    freqYaw: 0.35,
+    ampYaw: 0.018,
+    phaseYaw: 1.2,
+  },
+  // Slot 1: Crown (tallest, graceful gentle top-canopy sway, slightly higher reach)
+  1: {
+    freqPitch: 0.48,
+    ampPitch: 0.046,
+    phasePitch: 1.4,
+    freqRoll: 0.38,
+    ampRoll: 0.036,
+    phaseRoll: 0.2,
+    freqYaw: 0.32,
+    ampYaw: 0.022,
+    phaseYaw: 2.1,
+  },
+  // Slot 2: Mid-Right Flank (leans outward right, breathes out and in)
+  2: {
+    freqPitch: 0.62,
+    ampPitch: 0.032,
+    phasePitch: 2.5,
+    freqRoll: 0.52,
+    ampRoll: 0.052,
+    phaseRoll: 0.0,
+    freqYaw: 0.45,
+    ampYaw: 0.026,
+    phaseYaw: 0.6,
+  },
+  // Slot 3: Mid-Left Flank (leans outward left, antiphase with slot 2 so they balance each other)
+  3: {
+    freqPitch: 0.60,
+    ampPitch: 0.032,
+    phasePitch: 3.2,
+    freqRoll: 0.52,
+    ampRoll: 0.052,
+    phaseRoll: Math.PI,
+    freqYaw: 0.45,
+    ampYaw: 0.026,
+    phaseYaw: 3.7,
+  },
+  // Slot 4: Accent (lower front, lighter, quicker harmonic response)
+  4: {
+    freqPitch: 0.72,
+    ampPitch: 0.042,
+    phasePitch: 0.7,
+    freqRoll: 0.64,
+    ampRoll: 0.032,
+    phaseRoll: 1.9,
+    freqYaw: 0.50,
+    ampYaw: 0.024,
+    phaseYaw: 0.4,
+  },
+  // Slot 5: Rear-Depth (upper rear dome, subtle counterpoint to crown)
+  5: {
+    freqPitch: 0.50,
+    ampPitch: 0.036,
+    phasePitch: 4.1,
+    freqRoll: 0.44,
+    ampRoll: 0.038,
+    phaseRoll: 2.8,
+    freqYaw: 0.38,
+    ampYaw: 0.020,
+    phaseYaw: 1.5,
+  },
+};
+
+export const DEFAULT_SLOT_HARMONIC: SlotHarmonicProfile = {
+  freqPitch: 0.55,
+  ampPitch: 0.036,
+  phasePitch: 0.0,
+  freqRoll: 0.48,
+  ampRoll: 0.034,
+  phaseRoll: 0.0,
+  freqYaw: 0.38,
+  ampYaw: 0.020,
+  phaseYaw: 0.0,
+};
 
 export interface InstantiatedSlot {
   definition: BouquetBloomSlot | ArtDirectedSlotConfig;
   flowerType: FlowerType;
   model: FlowerModel;
   slotGroup: THREE.Group;
+  swayGroup: THREE.Group;
   straightenGroup: THREE.Group;
   pivotGroup: THREE.Group;
   bloomHitProxy?: THREE.Mesh;
@@ -182,6 +290,13 @@ export class SharedBouquetComposer {
   private fillerGroup: THREE.Group | null = null;
   private collarGroup: THREE.Group | null = null;
   private ribbonGroup: THREE.Group | null = null;
+  private collarLeaves: { mesh: THREE.Mesh; baseRot: THREE.Euler }[] = [];
+  private ribbonTails: THREE.Mesh[] = [];
+
+  private enableIndividualSway = false;
+  private individualSwayIntensity = 1.0;
+  private wasIndividualSwayActive = false;
+  private wasSecondaryMotionActive = false;
 
   private activeComposition: BouquetCompositionConfig | null = null;
   private forcedCompositionMode: "single" | "all" = "all";
@@ -192,6 +307,7 @@ export class SharedBouquetComposer {
   private currentContributionsCount = 0;
   private isBuilt = false;
   private basePosY = 0;
+  private currentSlotsOverride?: BouquetSlotAssignment[];
 
   constructor(options?: SharedBouquetOptions) {
     this.group = new THREE.Group();
@@ -200,7 +316,9 @@ export class SharedBouquetComposer {
       baseScale: options?.baseScale ?? 0.88,
       enableSway: options?.enableSway ?? true,
       minVisualCount: options?.minVisualCount ?? 6,
+      enableIndividualSway: options?.enableIndividualSway ?? false,
     };
+    this.enableIndividualSway = this.options.enableIndividualSway;
   }
 
   /**
@@ -243,19 +361,40 @@ export class SharedBouquetComposer {
     this.group.position.y = y;
   }
 
+  private areSlotsMatching(
+    a: readonly BouquetSlotAssignment[] | undefined,
+    b: readonly BouquetSlotAssignment[] | undefined,
+  ): boolean {
+    if (!a && !b) return true;
+    if (!a || !b) return false;
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (a[i].index !== b[i].index || a[i].species !== b[i].species) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   /**
    * Sets the active primary and secondary flower species and rebuilds the bouquet.
    * Looks up the corresponding art-directed composition.
    */
-  public setFlowerTypes(primary: FlowerType, secondary?: FlowerType): void {
+  public setFlowerTypes(
+    primary: FlowerType,
+    secondary?: FlowerType,
+    slotsOverride?: readonly BouquetSlotAssignment[],
+  ): void {
     const sec = secondary || primary;
-    if (this.isBuilt && this.primaryFlower === primary && this.secondaryFlower === sec) {
+    const slotsMatch = this.areSlotsMatching(this.currentSlotsOverride, slotsOverride);
+    if (this.isBuilt && this.primaryFlower === primary && this.secondaryFlower === sec && slotsMatch) {
       return;
     }
     this.primaryFlower = primary;
     this.secondaryFlower = sec;
+    this.currentSlotsOverride = slotsOverride ? [...slotsOverride] : undefined;
     this.activeComposition = getBouquetComposition(primary, sec);
-    this.buildComposition();
+    this.buildComposition(slotsOverride);
   }
 
   /**
@@ -348,17 +487,23 @@ export class SharedBouquetComposer {
     contributions: readonly BouquetContribution[],
     explicitPrimary?: FlowerType,
     explicitSecondary?: FlowerType,
+    explicitSlots?: readonly BouquetSlotAssignment[],
   ): void {
     this.currentContributionsCount = contributions.length;
 
-    if (contributions.length === 0 && !explicitPrimary && !this.forcedCompositionConfig) {
+    if (
+      contributions.length === 0 &&
+      !explicitPrimary &&
+      !this.forcedCompositionConfig &&
+      (!explicitSlots || explicitSlots.length === 0)
+    ) {
       this.clearScene();
       this.isBuilt = false;
       return;
     }
 
     if (this.forcedCompositionMode === "single" && this.forcedCompositionConfig) {
-      if (!this.isBuilt || this.activeComposition?.id !== this.forcedCompositionConfig.id) {
+      if (!this.isBuilt || this.activeComposition !== this.forcedCompositionConfig) {
         this.setComposition(this.forcedCompositionConfig);
       }
       return;
@@ -388,13 +533,13 @@ export class SharedBouquetComposer {
       }
     }
 
-    this.setFlowerTypes(prim, sec);
+    this.setFlowerTypes(prim, sec, explicitSlots);
   }
 
   /**
    * Builds the entire cohesive bouquet using the canonical flower models.
    */
-  private buildComposition(): void {
+  private buildComposition(slotsOverride?: readonly BouquetSlotAssignment[]): void {
     this.clearScene();
 
     const bouquetRoot = new THREE.Group();
@@ -407,12 +552,16 @@ export class SharedBouquetComposer {
 
     // 1. Build the 6 intentional bloom slots using existing FlowerModel instances
     for (const slotDef of slotsToBuild) {
-      const flowerType =
-        "species" in slotDef && slotDef.species
-          ? slotDef.species
-          : "isPrimary" in slotDef && (slotDef as { isPrimary?: boolean }).isPrimary
-          ? this.primaryFlower
-          : this.secondaryFlower;
+      let flowerType: FlowerType;
+      const override = slotsOverride?.find((s) => s.index === slotDef.index);
+      if (override?.species) {
+        flowerType = override.species;
+      } else {
+        const isPrimarySlot =
+          slotDef.index < 3 ||
+          ("isPrimary" in slotDef && Boolean((slotDef as { isPrimary?: boolean }).isPrimary));
+        flowerType = isPrimarySlot ? this.primaryFlower : this.secondaryFlower;
+      }
       const calib = FLOWER_CALIBRATIONS[flowerType] || FLOWER_CALIBRATIONS.lily;
 
       // Create canonical flower model with bloom head scaled to ~0.90
@@ -431,6 +580,7 @@ export class SharedBouquetComposer {
       }
       // Bake geometry ONCE at full bloom (t=15.0)
       model.update(15.0);
+      model.group.visible = true;
 
       // Tune particle sizes and glow opacity for natural multi-bloom overlay contrast
       model.setMaterialSizes(1.8, 3.2);
@@ -445,8 +595,8 @@ export class SharedBouquetComposer {
         }
       });
 
-      // 3-tier hierarchy:
-      // slotGroup -> straightenGroup -> pivotGroup -> model.group
+      // 4-tier hierarchy:
+      // slotGroup (anchored at stemBase) -> swayGroup (harmonic cantilever deflection) -> straightenGroup -> pivotGroup -> model.group
       const slotGroup = new THREE.Group();
       slotGroup.name = `Slot_${slotDef.index}_${slotDef.role}`;
 
@@ -457,6 +607,10 @@ export class SharedBouquetComposer {
       // Outward radial tilt and fanning orientation:
       // Outer blooms tilt outward away from central axis; central blooms remain upright
       slotGroup.rotation.copy(slotDef.rotation);
+
+      // Cantilever sway group anchored at ribbon cuff stemOrigin (pivot at 0,0,0)
+      const swayGroup = new THREE.Group();
+      swayGroup.name = `Sway_${slotDef.index}_${slotDef.role}`;
 
       // Straightening counter-rotation: neutralizes intrinsic stem curve
       const straightenGroup = new THREE.Group();
@@ -478,7 +632,8 @@ export class SharedBouquetComposer {
 
       pivotGroup.add(model.group);
       straightenGroup.add(pivotGroup);
-      slotGroup.add(straightenGroup);
+      swayGroup.add(straightenGroup);
+      slotGroup.add(swayGroup);
       bouquetRoot.add(slotGroup);
 
       // Hit proxy for precise flower selection and collision visualization
@@ -506,6 +661,7 @@ export class SharedBouquetComposer {
         flowerType,
         model,
         slotGroup,
+        swayGroup,
         straightenGroup,
         pivotGroup,
         bloomHitProxy,
@@ -774,6 +930,7 @@ export class SharedBouquetComposer {
 
     const placements = (customPlacements && customPlacements.length > 0) ? customPlacements : [];
 
+    this.collarLeaves = [];
     for (let i = 0; i < placements.length; i++) {
       const lp = placements[i];
       const mat = (i % 3 === 0) ? leafMaterialC : lp.isAccentMaterial ? leafMaterialB : leafMaterialA;
@@ -782,6 +939,10 @@ export class SharedBouquetComposer {
       mesh.rotation.copy(lp.rot);
       mesh.scale.setScalar(this.options.baseScale * lp.scale);
       collar.add(mesh);
+      this.collarLeaves.push({
+        mesh,
+        baseRot: lp.rot.clone(),
+      });
     }
 
     return collar;
@@ -887,6 +1048,7 @@ export class SharedBouquetComposer {
     const leftTail = new THREE.Mesh(leftTailGeom, ribbonMaterial);
     leftTail.position.set(-3.2, 2.0, rTop + 0.5);
     leftTail.rotation.set(0.18, 0.12, -0.16);
+    leftTail.userData.baseRot = leftTail.rotation.clone();
     ribbon.add(leftTail);
 
     // Right cascading tail (32 units long, slightly longer for natural asymmetry)
@@ -905,7 +1067,10 @@ export class SharedBouquetComposer {
     const rightTail = new THREE.Mesh(rightTailGeom, ribbonMaterial);
     rightTail.position.set(3.2, 1.0, rTop + 0.5);
     rightTail.rotation.set(0.18, -0.12, 0.16);
+    rightTail.userData.baseRot = rightTail.rotation.clone();
     ribbon.add(rightTail);
+
+    this.ribbonTails = [leftTail, rightTail];
 
     ribbon.scale.setScalar(this.options.baseScale);
     return ribbon;
@@ -915,22 +1080,132 @@ export class SharedBouquetComposer {
    * Smooth organic breathing, continuous central rotation, and subtle ambient sway on GPU matrices.
    * Zero CPU vertex recalculations per frame!
    */
-  public update(timeSeconds: number): void {
+  public update(timeSeconds: number, options?: BouquetSwayUpdateOptions): void {
+    // 1. Root group sway (preserves backward compatibility for hand tracking & call overlay)
     if (this.options.enableSway && this.isBuilt) {
-      // 1. Continuous, slow, elegant rotation around central vertical axis (0.25 rad/s ~ 25s per revolution)
-      // Exactly matches individual palm flower rotation in PalmFlowerOverlay
+      // Continuous, slow, elegant rotation around central vertical axis (0.25 rad/s ~ 25s per revolution)
       const continuousRotY = timeSeconds * 0.25;
       const subtleSwayY = Math.sin(timeSeconds * 0.45) * 0.02;
       this.group.rotation.y = continuousRotY + subtleSwayY;
 
-      // 2. Subtle breathing sway on X and Z
+      // Subtle breathing sway on X and Z
       this.group.rotation.z = Math.sin(timeSeconds * 0.65) * 0.018;
       this.group.rotation.x = Math.sin(timeSeconds * 0.50) * 0.012;
 
-      // 3. Weightless hovering bob (+-1.5 units) centered around the holder's hand anchor
-      // Preserves hand-following tracking by adding to basePosY rather than overwriting!
+      // Weightless hovering bob (+-1.5 units) centered around the holder's hand anchor
       this.group.position.y = this.basePosY + Math.sin(timeSeconds * 1.8) * 1.5;
     }
+
+    // 2. Individual flower cantilever sway & secondary greenery/ribbon motion
+    const doIndiv = (options?.enableIndividualSway ?? this.enableIndividualSway) && this.isBuilt;
+    if (doIndiv) {
+      this.wasIndividualSwayActive = true;
+      const intensity = Math.max(0.0, Math.min(1.5, options?.swayIntensity ?? this.individualSwayIntensity));
+      if (intensity > 0) {
+        for (let i = 0; i < this.slots.length; i++) {
+          const slot = this.slots[i];
+          if (!slot.swayGroup) continue;
+
+          // If a slot is actively being dragged with TransformControls in editor, freeze its swayGroup
+          if (options?.pausedSlotIndex === slot.definition.index) {
+            slot.swayGroup.rotation.set(0, 0, 0);
+            continue;
+          }
+
+          const h = SLOT_HARMONICS[slot.definition.index] || DEFAULT_SLOT_HARMONIC;
+          // Compound sinusoidal waves for natural, non-repeating wandering motion
+          const wander = Math.sin(timeSeconds * 0.17 + h.phasePitch) * 0.25;
+          const pitch = (Math.sin(timeSeconds * h.freqPitch + h.phasePitch) + wander) * h.ampPitch * intensity;
+          const roll =
+            (Math.sin(timeSeconds * h.freqRoll + h.phaseRoll) +
+              Math.cos(timeSeconds * 0.23 + h.phaseRoll) * 0.2) *
+            h.ampRoll *
+            intensity;
+          const yaw = Math.sin(timeSeconds * h.freqYaw + h.phaseYaw) * h.ampYaw * intensity;
+
+          slot.swayGroup.rotation.set(pitch, yaw, roll);
+        }
+
+        // Secondary motion: foliage collar eucalyptus leaves flutter
+        const doSecondary = options?.enableSecondaryMotion ?? true;
+        if (doSecondary) {
+          this.wasSecondaryMotionActive = true;
+          for (let i = 0; i < this.collarLeaves.length; i++) {
+            const item = this.collarLeaves[i];
+            const flutter = Math.sin(timeSeconds * 1.15 + i * 0.72) * 0.038 * intensity;
+            item.mesh.rotation.z = item.baseRot.z + flutter;
+            item.mesh.rotation.x = item.baseRot.x + flutter * 0.5;
+          }
+
+          // Secondary motion: baby's breath filler sprigs
+          if (this.fillerGroup) {
+            this.fillerGroup.rotation.y = Math.sin(timeSeconds * 0.45) * 0.016 * intensity;
+            this.fillerGroup.position.y = Math.sin(timeSeconds * 0.95) * 1.4 * intensity;
+          }
+
+          // Secondary motion: satin ribbon tails gentle pendulum lag
+          for (let i = 0; i < this.ribbonTails.length; i++) {
+            const tail = this.ribbonTails[i];
+            const base = tail.userData.baseRot as THREE.Euler;
+            if (base) {
+              const swingZ = Math.sin(timeSeconds * 0.85 + i * 0.35) * 0.055 * intensity;
+              const swingX = Math.cos(timeSeconds * 0.65 + i * 0.25) * 0.030 * intensity;
+              tail.rotation.z = base.z + swingZ;
+              tail.rotation.x = base.x + swingX;
+            }
+          }
+        } else if (this.wasSecondaryMotionActive) {
+          this.wasSecondaryMotionActive = false;
+          this.resetSecondaryMotion();
+        }
+      }
+    } else if (this.wasIndividualSwayActive) {
+      this.wasIndividualSwayActive = false;
+      this.resetIndividualSway();
+    }
+  }
+
+  /**
+   * Toggles individual flower cantilever sway on/off with optional intensity scaling.
+   */
+  public setIndividualSwayEnabled(enabled: boolean, intensity = 1.0): void {
+    this.enableIndividualSway = enabled;
+    this.individualSwayIntensity = Math.max(0.0, Math.min(1.5, intensity));
+    if (!enabled && this.isBuilt) {
+      this.resetIndividualSway();
+    }
+  }
+
+  /**
+   * Resets secondary motion elements (leaves, filler, ribbon) to their resting transforms.
+   */
+  public resetSecondaryMotion(): void {
+    this.wasSecondaryMotionActive = false;
+    for (const item of this.collarLeaves) {
+      item.mesh.rotation.copy(item.baseRot);
+    }
+    for (const tail of this.ribbonTails) {
+      if (tail.userData.baseRot) {
+        tail.rotation.copy(tail.userData.baseRot);
+      }
+    }
+    if (this.fillerGroup) {
+      this.fillerGroup.rotation.set(0, 0, 0);
+      this.fillerGroup.position.set(0, 0, 0);
+    }
+  }
+
+  /**
+   * Resets all individual flower and secondary motion groups back to their base resting positions.
+   */
+  public resetIndividualSway(): void {
+    this.wasIndividualSwayActive = false;
+    for (const slot of this.slots) {
+      if (slot.swayGroup) {
+        slot.swayGroup.rotation.set(0, 0, 0);
+      }
+    }
+    this.resetSecondaryMotion();
   }
 
   /**
@@ -944,7 +1219,7 @@ export class SharedBouquetComposer {
    * Returns count of visible blooms (6 intentional blooms).
    */
   public getBloomCount(): number {
-    return this.isBuilt ? BOUQUET_BLOOM_SLOTS.length : 0;
+    return this.isBuilt ? (this.slots.length || BOUQUET_BLOOM_SLOTS.length) : 0;
   }
 
   /**
@@ -1139,6 +1414,11 @@ export class SharedBouquetComposer {
     this.fillerGroup = null;
     this.collarGroup = null;
     this.ribbonGroup = null;
+    this.collarLeaves = [];
+    this.ribbonTails = [];
+    this.wasIndividualSwayActive = false;
+    this.wasSecondaryMotionActive = false;
+    this.currentSlotsOverride = undefined;
   }
 
   /**

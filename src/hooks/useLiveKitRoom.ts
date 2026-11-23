@@ -68,7 +68,8 @@ export function useLiveKitRoom({
   }, [onDataReceived]);
 
   const [localParticipant, setLocalParticipant] = useState<ParticipantInfo>(() => ({
-    id: `user_${Math.random().toString(36).substring(2, 9)}`,
+    // Deterministic initial ID to prevent React SSR hydration mismatch (#418); updated to unique ID post-mount
+    id: "local-user",
     name: participantName,
     isLocal: true,
     stream: null,
@@ -76,6 +77,23 @@ export function useLiveKitRoom({
     hasVideo: true,
     connectionStatus: "connecting",
   }));
+
+  // Generate unique local participant ID post-mount to preserve uniqueness while keeping SSR deterministic
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setLocalParticipant((prev) => {
+        if (prev.id === "local-user") {
+          const uniqueId =
+            typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+              ? `user_${crypto.randomUUID().slice(0, 8)}`
+              : `user_${Math.random().toString(36).substring(2, 9)}`;
+          return { ...prev, id: uniqueId };
+        }
+        return prev;
+      });
+    }, 0);
+    return () => clearTimeout(timer);
+  }, []);
 
   const [remoteParticipant, setRemoteParticipant] = useState<ParticipantInfo>({
     id: "remote-partner",
@@ -187,6 +205,10 @@ export function useLiveKitRoom({
       }
 
       const tokenData = await tokenRes.json();
+
+      if (tokenData.identity) {
+        setLocalParticipant((prev) => ({ ...prev, id: tokenData.identity }));
+      }
 
       // Check if credentials are configured on server
       if (tokenData.configured === false) {

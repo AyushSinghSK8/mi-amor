@@ -62,18 +62,28 @@ export interface TwoHandAnchor {
   span?: number;
 }
 
+export interface BouquetSlotAssignment {
+  index: number;
+  species: FlowerType;
+  role?: string;
+}
+
 /**
  * Complete synchronized state of the ONE shared bouquet.
  */
 export interface SharedBouquetState {
-  /** Complete, append-only history of all contributed flowers */
+  /** Complete, append-only history of all contributed flowers in this participant's bouquet */
   contributions: BouquetContribution[];
-  /** Participant ID of whoever most recently contributed (the current holder) */
+  /** Participant ID of the owner of this bouquet */
+  ownerId?: string | null;
+  /** Participant ID of the holder (for backward compatibility, matches ownerId) */
   holderId: string | null;
   /** Current normalized two-hand anchor of the holder */
   holderAnchor: TwoHandAnchor | null;
-  /** Whether the holder's hands are currently in the holding/offering posture */
+  /** Whether the owner's hands are currently in holding posture */
   isHolding: boolean;
+  /** Whether this bouquet is active (true when summoned/contributed, false when cleared) */
+  isActive?: boolean;
   /** Monotonic state version sequence number */
   version: number;
   /** Last update timestamp */
@@ -90,6 +100,8 @@ export interface SharedBouquetState {
   customComposition?: SerializedCompositionConfig;
   /** Custom compositions catalog for "all" mode */
   customCatalog?: Partial<Record<BouquetCompositionId, SerializedCompositionConfig>>;
+  /** Authoritative 6-bloom slot species assignments defining the exact arrangement */
+  slots?: BouquetSlotAssignment[];
 }
 
 /**
@@ -100,7 +112,8 @@ export type BouquetSyncAction =
   | "BOUQUET_MOVE"
   | "BOUQUET_STATE_REQ"
   | "BOUQUET_STATE_SYNC"
-  | "BOUQUET_COMPOSITION_SET";
+  | "BOUQUET_COMPOSITION_SET"
+  | "BOUQUET_CLEAR";
 
 /**
  * DataChannel payload schema for shared bouquet synchronization.
@@ -110,18 +123,120 @@ export interface BouquetSyncMessage {
   senderId: string;
   timestamp: number;
   seq: number;
+  moveSeq?: number;
+  version?: number;
+  ownerId?: string;
   contribution?: BouquetContribution;
   holderId?: string | null;
   anchor?: TwoHandAnchor | null;
   isHolding?: boolean;
+  isActive?: boolean;
   stateSnapshot?: SharedBouquetState;
+  primaryFlower?: FlowerType;
+  secondaryFlower?: FlowerType;
   compositionMode?: LiveKitBouquetMode;
   compositionId?: BouquetCompositionId;
   customComposition?: SerializedCompositionConfig;
   customCatalog?: Partial<Record<BouquetCompositionId, SerializedCompositionConfig>>;
+  slots?: BouquetSlotAssignment[];
 }
 
 export const BOUQUET_SYNC_TOPIC = "mi-amor:bouquet-sync";
+
+/**
+ * Computes the authoritative 6 bloom slot species assignments for any primary/secondary flower pairing.
+ */
+export function computeBouquetSlots(
+  primary: FlowerType = "rose",
+  secondary: FlowerType = "rose",
+  customComp?: SerializedCompositionConfig,
+): BouquetSlotAssignment[] {
+  // If customComp explicitly matches this pairing and has 6 slots, use its slot assignments
+  if (
+    customComp &&
+    customComp.slots &&
+    customComp.slots.length === 6 &&
+    customComp.primarySpecies === primary &&
+    customComp.secondarySpecies === secondary
+  ) {
+    return customComp.slots.map((s) => ({
+      index: s.index,
+      species: s.species,
+      role: s.role,
+    }));
+  }
+  // Canonical authoritative slot mapping: slots 0..2 are primary, slots 3..5 are secondary
+  return [
+    { index: 0, species: primary, role: "focal" },
+    { index: 1, species: primary, role: "crown" },
+    { index: 2, species: primary, role: "mid_right" },
+    { index: 3, species: secondary, role: "mid_left" },
+    { index: 4, species: secondary, role: "accent" },
+    { index: 5, species: secondary, role: "rear_depth" },
+  ];
+}
+
+/**
+ * Diagnostic logger for bouquet synchronization lifecycle events.
+ * Identifies sender, type, version, publish/receive status and decision.
+ * Explicitly ignores high-frequency per-frame movement.
+ */
+export function logBouquetSync(
+  direction: "TX" | "RX" | "DECISION" | "RECONSTRUCT",
+  details: {
+    senderId?: string;
+    ownerId?: string;
+    type?: string;
+    version?: number;
+    seq?: number;
+    flowerCount?: number;
+    primaryFlower?: string;
+    secondaryFlower?: string;
+    slotsCount?: number;
+    slotsBuilt?: number;
+    species?: string[];
+    status?:
+    | "PUBLISHED"
+    | "FAILED"
+    | "ACCEPTED"
+    | "REJECTED"
+    | "IGNORED"
+    | "AUTO_HEAL_REQUESTED"
+    | "SNAPSHOT_APPLIED"
+    | "CONTRIBUTION_ADDED"
+    | "CONTRIBUTION_UPDATED"
+    | "COMPOSITION_SET"
+    | "BOUQUET_CLEARED"
+    | "STALE_VERSION_DROPPED"
+    | "DUPLICATE_SNAPSHOT_DROPPED"
+    | "STALE_CLEAR_DROPPED"
+    | "SUCCESS"
+    | string;
+    reason?: string;
+  }
+): void {
+  if (details.type === "BOUQUET_MOVE") return;
+  const tag = `[BouquetSync:${direction}]`;
+  if (direction === "TX") {
+    const owner = details.ownerId || details.senderId || "local";
+    console.log(
+      `${tag} Type: ${details.type || "MSG"} (v${details.version ?? "?"}) | Owner: ${owner} | Flowers: ${details.flowerCount ?? "?"} | Primary: ${details.primaryFlower ?? "?"} | Secondary: ${details.secondaryFlower ?? "?"} | Slots: ${details.slotsCount ?? 6}`
+    );
+  } else if (direction === "RX") {
+    console.log(
+      `${tag} Type: ${details.type || "MSG"} (v${details.version ?? "?"}) | Sender: ${details.senderId ?? "?"} | Flowers: ${details.flowerCount ?? "?"} | Primary: ${details.primaryFlower ?? "?"} | Secondary: ${details.secondaryFlower ?? "?"}`
+    );
+  } else if (direction === "RECONSTRUCT") {
+    console.log(
+      `${tag} Owner: ${details.ownerId ?? "?"} | Version: v${details.version ?? "?"} | Expected Flowers: ${details.flowerCount ?? "?"} | Built Slots: ${details.slotsBuilt ?? "?"} | Species: [${(details.species ?? []).join(", ")}] | Status: ${details.status ?? "SUCCESS"}`
+    );
+  } else {
+    const verStr = details.version !== undefined ? `v${details.version}` : (details.seq !== undefined ? `seq:${details.seq}` : "");
+    const statusStr = details.status ? ` | Status: ${details.status}` : "";
+    const reasonStr = details.reason ? ` | Reason: ${details.reason}` : "";
+    console.log(`${tag} ${details.type} (${verStr}) | Peer: ${details.senderId}${statusStr}${reasonStr}`);
+  }
+}
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -292,12 +407,21 @@ function isValidStateSnapshot(s: unknown): s is SharedBouquetState {
     Array.isArray(item.contributions) &&
     item.contributions.every(isValidContribution) &&
     (item.holderId === null || typeof item.holderId === "string") &&
-    (item.holderAnchor === null || isValidAnchor(item.holderAnchor)) &&
+    (item.holderAnchor === null || item.holderAnchor === undefined || isValidAnchor(item.holderAnchor)) &&
     typeof item.isHolding === "boolean" &&
     typeof item.version === "number" &&
     Number.isFinite(item.version) &&
     typeof item.lastUpdated === "number" &&
-    Number.isFinite(item.lastUpdated)
+    Number.isFinite(item.lastUpdated) &&
+    (item.slots === undefined ||
+      (Array.isArray(item.slots) &&
+        item.slots.every(
+          (sl: unknown) =>
+            sl &&
+            typeof sl === "object" &&
+            typeof (sl as Record<string, unknown>).index === "number" &&
+            typeof (sl as Record<string, unknown>).species === "string"
+        )))
   );
 }
 
@@ -318,7 +442,8 @@ export function decodeBouquetSyncMessage(data: Uint8Array): BouquetSyncMessage |
       type !== "BOUQUET_MOVE" &&
       type !== "BOUQUET_STATE_REQ" &&
       type !== "BOUQUET_STATE_SYNC" &&
-      type !== "BOUQUET_COMPOSITION_SET"
+      type !== "BOUQUET_COMPOSITION_SET" &&
+      type !== "BOUQUET_CLEAR"
     ) {
       return null;
     }
@@ -340,6 +465,9 @@ export function decodeBouquetSyncMessage(data: Uint8Array): BouquetSyncMessage |
       if (!isValidContribution(parsed.contribution)) {
         return null;
       }
+      if (parsed.stateSnapshot !== undefined && !isValidStateSnapshot(parsed.stateSnapshot)) {
+        return null;
+      }
     } else if (type === "BOUQUET_MOVE") {
       if (parsed.anchor !== undefined && parsed.anchor !== null && !isValidAnchor(parsed.anchor)) {
         return null;
@@ -355,6 +483,13 @@ export function decodeBouquetSyncMessage(data: Uint8Array): BouquetSyncMessage |
       if (parsed.compositionMode !== undefined && parsed.compositionMode !== "single" && parsed.compositionMode !== "all") {
         return null;
       }
+      if (parsed.stateSnapshot !== undefined && !isValidStateSnapshot(parsed.stateSnapshot)) {
+        return null;
+      }
+    } else if (type === "BOUQUET_CLEAR") {
+      if (parsed.stateSnapshot !== undefined && !isValidStateSnapshot(parsed.stateSnapshot)) {
+        return null;
+      }
     }
 
     return parsed as BouquetSyncMessage;
@@ -364,18 +499,26 @@ export function decodeBouquetSyncMessage(data: Uint8Array): BouquetSyncMessage |
 }
 
 /**
- * Deterministic Shared Bouquet State Manager.
+ * Deterministic Participant-Owned Bouquet State Manager.
  *
- * Implements the complete single-bouquet state machine, local contributions,
- * remote message ingestion, deduplication, conflict reconciliation, and late-join recovery.
+ * Implements independent, participant-owned bouquet state machines:
+ * - Each participant owns, displays, and controls their own bouquet.
+ * - Local gestures and actions mutate localState only.
+ * - Remote messages mutate the remoteStates map keyed by msg.senderId only.
+ * - Simultaneous bouquets remain visible on their respective panels without cross-contamination.
+ * - Disconnection or clearing of one participant's bouquet never affects the other's.
  */
 export class SharedBouquetManager {
-  private state: SharedBouquetState;
+  private localState: SharedBouquetState;
+  private remoteStates: Map<string, SharedBouquetState> = new Map();
   private clientId: string;
   private clientName: string;
   private localSeq = 0;
+  private localMoveSeq = 0;
   private remoteLastSeq: Map<string, number> = new Map();
-  private contributionIds: Set<string> = new Set();
+  private remoteLastMoveSeq: Map<string, number> = new Map();
+  private localContributionIds: Set<string> = new Set();
+  private remoteContributionIds: Map<string, Set<string>> = new Map();
 
   constructor(
     clientId: string,
@@ -387,19 +530,30 @@ export class SharedBouquetManager {
 
     const initialContributions = reconcileContributions(initialState?.contributions || []);
     for (const c of initialContributions) {
-      this.contributionIds.add(c.id);
+      this.localContributionIds.add(c.id);
     }
-    const latestContribution = initialContributions.length > 0 ? initialContributions[initialContributions.length - 1] : undefined;
+    const latestContribution =
+      initialContributions.length > 0
+        ? initialContributions[initialContributions.length - 1]
+        : undefined;
 
-    this.state = {
+    this.localState = {
       contributions: initialContributions,
-      holderId: initialState?.holderId ?? (latestContribution ? latestContribution.contributorId : null),
+      ownerId: initialState?.ownerId ?? clientId,
+      holderId: initialState?.holderId ?? (initialContributions.length > 0 ? clientId : null),
       holderAnchor: initialState?.holderAnchor ?? null,
       isHolding: initialState?.isHolding ?? false,
-      version: initialState?.version ?? (initialContributions.length > 0 ? initialContributions.length : 0),
+      isActive: initialState?.isActive ?? (initialContributions.length > 0),
+      version:
+        initialState?.version ??
+        (initialContributions.length > 0 ? initialContributions.length : 0),
       lastUpdated: initialState?.lastUpdated ?? Date.now(),
       primaryFlower: initialState?.primaryFlower ?? latestContribution?.flower ?? "rose",
-      secondaryFlower: initialState?.secondaryFlower ?? latestContribution?.secondaryFlower ?? latestContribution?.flower ?? "rose",
+      secondaryFlower:
+        initialState?.secondaryFlower ??
+        latestContribution?.secondaryFlower ??
+        latestContribution?.flower ??
+        "rose",
       activeCompositionMode: initialState?.activeCompositionMode ?? "all",
       activeCompositionId: initialState?.activeCompositionId ?? "lily_rose",
       customComposition: initialState?.customComposition,
@@ -407,15 +561,83 @@ export class SharedBouquetManager {
     };
   }
 
-  /**
-   * Returns a clean, read-only snapshot of the current shared bouquet state.
-   */
-  public getState(): Readonly<SharedBouquetState> {
-    return this.state;
+  private createInitialBouquetState(ownerId: string): SharedBouquetState {
+    const slots = computeBouquetSlots("rose", "rose");
+    return {
+      contributions: [],
+      ownerId,
+      holderId: null,
+      holderAnchor: null,
+      isHolding: false,
+      isActive: false,
+      version: 0,
+      lastUpdated: Date.now(),
+      primaryFlower: "rose",
+      secondaryFlower: "rose",
+      activeCompositionMode: "all",
+      activeCompositionId: "lily_rose",
+      slots,
+    };
   }
 
   /**
-   * Returns the local participant/client identity.
+   * Returns the clean, read-only state of the local participant's bouquet.
+   */
+  public getLocalState(): Readonly<SharedBouquetState> {
+    return this.localState;
+  }
+
+  /**
+   * Alias for getLocalState() for explicit clarity.
+   */
+  public getLocalBouquetState(): Readonly<SharedBouquetState> {
+    return this.localState;
+  }
+
+  /**
+   * Returns the clean, read-only state of a remote participant's bouquet.
+   * If peerId is omitted, returns the primary remote bouquet (if any).
+   */
+  public getRemoteState(peerId?: string): Readonly<SharedBouquetState> | null {
+    if (peerId) {
+      return this.remoteStates.get(peerId) || null;
+    }
+    const first = this.remoteStates.values().next();
+    return first.done ? null : first.value;
+  }
+
+  /**
+   * Alias for getRemoteState() for explicit clarity.
+   */
+  public getRemoteBouquetState(peerId?: string): Readonly<SharedBouquetState> | null {
+    return this.getRemoteState(peerId);
+  }
+
+  /**
+   * Returns all active remote bouquet states.
+   */
+  public getAllRemoteStates(): ReadonlyMap<string, SharedBouquetState> {
+    return this.remoteStates;
+  }
+
+  /**
+   * General accessor returning local state, a specific owner's state, or fallback.
+   */
+  public getState(ownerId?: string): Readonly<SharedBouquetState> {
+    if (ownerId && ownerId !== this.clientId) {
+      return this.remoteStates.get(ownerId) || this.createInitialBouquetState(ownerId);
+    }
+    if (this.localState.contributions.length > 0 || this.localState.isActive) {
+      return this.localState;
+    }
+    if (this.remoteStates.size === 1) {
+      return Array.from(this.remoteStates.values())[0];
+    }
+    return this.localState;
+  }
+
+  /**
+   * Returns the local participant identity.
    */
   public getClientId(): string {
     return this.clientId;
@@ -423,24 +645,130 @@ export class SharedBouquetManager {
 
   /**
    * Updates the local participant identity and display name (e.g. after LiveKit session connects).
+   * Migrates local contributions and owner attributes from the temporary initial client ID.
    */
-  public setClientId(clientId: string, clientName?: string): void {
+  public setClientId(clientId: string, clientName?: string): boolean {
+    const oldClientId = this.clientId;
     this.clientId = clientId;
     if (clientName) {
       this.clientName = clientName;
     }
+
+    if (oldClientId && oldClientId !== clientId) {
+      let stateChanged = false;
+      let newHolderId = this.localState.holderId;
+      if (this.localState.holderId === oldClientId || !this.localState.holderId) {
+        newHolderId = clientId;
+        stateChanged = true;
+      }
+      const updatedContributions = this.localState.contributions.map((c) => {
+        if (c.contributorId === oldClientId) {
+          stateChanged = true;
+          return {
+            ...c,
+            contributorId: clientId,
+            contributorName: clientName || c.contributorName,
+          };
+        }
+        return c;
+      });
+      if (stateChanged) {
+        this.localState = {
+          ...this.localState,
+          ownerId: clientId,
+          holderId: newHolderId,
+          contributions: updatedContributions,
+          lastUpdated: Date.now(),
+        };
+        return true;
+      }
+    }
+    return false;
   }
 
   /**
-   * Returns whether the local participant is the active bouquet holder.
+   * Returns whether the local participant has an active bouquet.
    */
   public isLocalHolder(): boolean {
-    return this.state.holderId === this.clientId;
+    return Boolean(this.localState.contributions.length > 0 && this.localState.isActive !== false);
   }
 
   /**
-   * Creates and commits a new contribution from the local participant.
-   * Advances the bouquet version and transfers holder status to the local participant.
+   * Returns whether the local participant is actively holding their bouquet.
+   */
+  public isLocalHolding(): boolean {
+    return Boolean(
+      this.localState.isHolding &&
+      this.localState.isActive !== false &&
+      this.localState.contributions.length > 0
+    );
+  }
+
+  /**
+   * Returns whether a remote participant has an active bouquet.
+   */
+  public isRemoteHolder(peerId?: string): boolean {
+    const remote = this.getRemoteState(peerId);
+    return Boolean(remote && remote.contributions.length > 0 && remote.isActive !== false);
+  }
+
+  /**
+   * Returns whether a remote participant is actively holding their bouquet.
+   */
+  public isRemoteHolding(peerId?: string): boolean {
+    const remote = this.getRemoteState(peerId);
+    return Boolean(
+      remote &&
+      remote.isHolding &&
+      remote.isActive !== false &&
+      remote.contributions.length > 0
+    );
+  }
+
+  /**
+   * Returns whether a participant's flower type is currently locked.
+   * A flower type is locked whenever the participant is actively holding their bouquet.
+   */
+  public isFlowerLocked(ownerId?: string): boolean {
+    if (!ownerId || ownerId === this.clientId) {
+      return this.isLocalHolding();
+    }
+    return this.isRemoteHolding(ownerId);
+  }
+
+  /**
+   * Creates an authoritative state snapshot of the local participant's bouquet.
+   */
+  public createStateSnapshot(): SharedBouquetState {
+    const slots =
+      this.localState.slots && this.localState.slots.length > 0
+        ? this.localState.slots.map((s) => ({ ...s }))
+        : computeBouquetSlots(
+          this.localState.primaryFlower || "rose",
+          this.localState.secondaryFlower || "rose",
+          this.localState.customComposition,
+        );
+    return {
+      contributions: this.localState.contributions.map((c) => ({ ...c })),
+      ownerId: this.clientId,
+      holderId: this.clientId,
+      holderAnchor: this.localState.holderAnchor ? { ...this.localState.holderAnchor } : null,
+      isHolding: this.localState.isHolding,
+      isActive: this.localState.isActive ?? (this.localState.contributions.length > 0),
+      version: this.localState.version,
+      lastUpdated: this.localState.lastUpdated,
+      primaryFlower: this.localState.primaryFlower,
+      secondaryFlower: this.localState.secondaryFlower,
+      activeCompositionMode: this.localState.activeCompositionMode,
+      activeCompositionId: this.localState.activeCompositionId,
+      customComposition: this.localState.customComposition,
+      customCatalog: this.localState.customCatalog,
+      slots,
+    };
+  }
+
+  /**
+   * Creates and commits a new contribution to the local participant's bouquet.
    */
   public contribute(
     flower: FlowerType,
@@ -453,55 +781,80 @@ export class SharedBouquetManager {
       flower,
       this.clientId,
       this.clientName,
-      this.state.contributions.length,
+      this.localState.contributions.length,
       timestamp,
       secFlower,
     );
 
-    this.contributionIds.add(contribution.id);
-    const updatedContributions = reconcileContributions([...this.state.contributions, contribution]);
+    const isCurrentlyHolding = Boolean(
+      this.localState.isHolding &&
+      this.localState.isActive !== false &&
+      this.localState.contributions.length > 0
+    );
+    const lockedPrimary =
+      isCurrentlyHolding && this.localState.primaryFlower ? this.localState.primaryFlower : flower;
+    const lockedSecondary =
+      isCurrentlyHolding && this.localState.secondaryFlower
+        ? this.localState.secondaryFlower
+        : secFlower;
 
-    this.state = {
-      ...this.state,
+    this.localContributionIds.add(contribution.id);
+    const updatedContributions = reconcileContributions([...this.localState.contributions, contribution]);
+    const computedSlots =
+      isCurrentlyHolding && this.localState.slots && this.localState.slots.length > 0
+        ? this.localState.slots
+        : computeBouquetSlots(lockedPrimary, lockedSecondary, this.localState.customComposition);
+
+    this.localState = {
+      ...this.localState,
       contributions: updatedContributions,
+      ownerId: this.clientId,
       holderId: this.clientId,
-      holderAnchor: anchor !== undefined ? anchor : this.state.holderAnchor,
+      holderAnchor: anchor !== undefined ? anchor : this.localState.holderAnchor,
       isHolding: true,
-      version: this.state.version + 1,
+      isActive: true,
+      version: this.localState.version + 1,
       lastUpdated: timestamp,
-      primaryFlower: flower,
-      secondaryFlower: secFlower,
+      primaryFlower: lockedPrimary,
+      secondaryFlower: lockedSecondary,
+      slots: computedSlots,
     };
 
     const message: BouquetSyncMessage = {
       type: "BOUQUET_CONTRIBUTE",
       senderId: this.clientId,
+      ownerId: this.clientId,
       timestamp,
       seq: ++this.localSeq,
+      version: this.localState.version,
+      stateSnapshot: this.createStateSnapshot(),
       contribution,
       holderId: this.clientId,
-      anchor: this.state.holderAnchor,
+      anchor: this.localState.holderAnchor,
       isHolding: true,
+      isActive: true,
+      primaryFlower: lockedPrimary,
+      secondaryFlower: lockedSecondary,
+      compositionMode: this.localState.activeCompositionMode,
+      compositionId: this.localState.activeCompositionId,
+      customComposition: this.localState.customComposition,
+      customCatalog: this.localState.customCatalog,
+      slots: computedSlots,
     };
 
     return { contribution, message };
   }
 
   /**
-   * Updates the holder's two-hand midpoint anchor and holding posture.
-   * Returns a BOUQUET_MOVE message to broadcast if local user is the current holder.
+   * Updates the local participant's hand anchor and holding posture.
    */
   public setHolderAnchor(
     anchor: TwoHandAnchor | null,
     isHolding = true,
     timestamp = Date.now(),
   ): BouquetSyncMessage | null {
-    if (!this.isLocalHolder()) {
-      return null;
-    }
-
-    this.state = {
-      ...this.state,
+    this.localState = {
+      ...this.localState,
       holderAnchor: anchor,
       isHolding,
       lastUpdated: timestamp,
@@ -510,8 +863,11 @@ export class SharedBouquetManager {
     return {
       type: "BOUQUET_MOVE",
       senderId: this.clientId,
+      ownerId: this.clientId,
       timestamp,
       seq: ++this.localSeq,
+      moveSeq: ++this.localMoveSeq,
+      version: this.localState.version,
       holderId: this.clientId,
       anchor,
       isHolding,
@@ -519,21 +875,18 @@ export class SharedBouquetManager {
   }
 
   /**
-   * Updates the holder's active holding state (e.g. cupped hands detected vs hands separated/lost).
+   * Updates the local participant's active holding posture.
    */
   public setHolderHolding(
     isHolding: boolean,
     timestamp = Date.now(),
   ): BouquetSyncMessage | null {
-    if (!this.isLocalHolder()) {
-      return null;
-    }
-    if (this.state.isHolding === isHolding) {
+    if (this.localState.isHolding === isHolding) {
       return null;
     }
 
-    this.state = {
-      ...this.state,
+    this.localState = {
+      ...this.localState,
       isHolding,
       lastUpdated: timestamp,
     };
@@ -541,45 +894,47 @@ export class SharedBouquetManager {
     return {
       type: "BOUQUET_MOVE",
       senderId: this.clientId,
+      ownerId: this.clientId,
       timestamp,
       seq: ++this.localSeq,
+      moveSeq: ++this.localMoveSeq,
+      version: this.localState.version,
       holderId: this.clientId,
-      anchor: this.state.holderAnchor,
+      anchor: this.localState.holderAnchor,
       isHolding,
     };
   }
 
   /**
-   * Gracefully handles a remote participant disconnecting, clearing stale remote holding state.
+   * Clears the local participant's bouquet without affecting any remote bouquets.
    */
-  public handleRemoteDisconnect(peerId: string, timestamp = Date.now()): boolean {
-    if (this.state.holderId === peerId) {
-      this.state = {
-        ...this.state,
-        isHolding: false,
-        holderAnchor: null,
-        lastUpdated: timestamp,
-      };
-      return true;
-    }
-    return false;
-  }
+  public clearBouquet(timestamp = Date.now()): BouquetSyncMessage {
+    this.localState = {
+      ...this.localState,
+      contributions: [],
+      isActive: false,
+      isHolding: false,
+      holderAnchor: null,
+      version: this.localState.version + 1,
+      lastUpdated: timestamp,
+    };
+    this.localContributionIds.clear();
 
-  /**
-   * Creates a BOUQUET_STATE_REQ message to query active peers for the bouquet state
-   * upon initial room entry or reconnection.
-   */
-  public createStateRequest(timestamp = Date.now()): BouquetSyncMessage {
     return {
-      type: "BOUQUET_STATE_REQ",
+      type: "BOUQUET_CLEAR",
       senderId: this.clientId,
+      ownerId: this.clientId,
       timestamp,
       seq: ++this.localSeq,
+      version: this.localState.version,
+      stateSnapshot: this.createStateSnapshot(),
+      holderId: this.clientId,
+      isActive: false,
     };
   }
 
   /**
-   * Activates a new LiveKit bouquet composition or mode and produces a synchronization message.
+   * Activates a composition config for the local bouquet.
    */
   public setCompositionActivation(
     mode: LiveKitBouquetMode,
@@ -588,209 +943,463 @@ export class SharedBouquetManager {
     customCatalog?: Partial<Record<BouquetCompositionId, SerializedCompositionConfig>>,
     timestamp = Date.now(),
   ): BouquetSyncMessage {
-    this.state = {
-      ...this.state,
+    const isCurrentlyHolding = Boolean(
+      this.localState.isHolding &&
+      this.localState.isActive !== false &&
+      this.localState.contributions.length > 0
+    );
+    const effectiveCustom =
+      mode === "single"
+        ? customComposition !== undefined
+          ? customComposition
+          : this.localState.customComposition
+        : undefined;
+    const computedSlots =
+      isCurrentlyHolding && mode === "all" && this.localState.slots && this.localState.slots.length > 0
+        ? this.localState.slots
+        : computeBouquetSlots(
+            this.localState.primaryFlower || "rose",
+            this.localState.secondaryFlower || "rose",
+            effectiveCustom,
+          );
+
+    this.localState = {
+      ...this.localState,
       activeCompositionMode: mode,
-      activeCompositionId: compositionId || this.state.activeCompositionId,
-      customComposition: mode === "single" ? (customComposition !== undefined ? customComposition : this.state.customComposition) : undefined,
-      customCatalog: customCatalog !== undefined ? customCatalog : this.state.customCatalog,
-      version: this.state.version + 1,
+      activeCompositionId: compositionId || this.localState.activeCompositionId,
+      customComposition: effectiveCustom,
+      customCatalog: customCatalog !== undefined ? customCatalog : this.localState.customCatalog,
+      version: this.localState.version + 1,
       lastUpdated: timestamp,
+      slots: computedSlots,
     };
 
     return {
       type: "BOUQUET_COMPOSITION_SET",
       senderId: this.clientId,
+      ownerId: this.clientId,
       timestamp,
       seq: ++this.localSeq,
+      version: this.localState.version,
       compositionMode: mode,
-      compositionId: compositionId || this.state.activeCompositionId,
-      customComposition: mode === "single" ? customComposition : undefined,
+      compositionId: compositionId || this.localState.activeCompositionId,
+      customComposition: effectiveCustom,
       customCatalog,
+      slots: computedSlots,
     };
   }
 
   /**
-   * Creates an authoritative BOUQUET_STATE_SYNC snapshot message to reply to
-   * peer state requests or reconcile diverged peers.
+   * Gracefully handles a remote participant disconnecting: removes only their remote bouquet,
+   * leaving the local participant's bouquet 100% intact.
+   */
+  public handleRemoteDisconnect(peerId: string): boolean {
+    let changed = false;
+    if (this.remoteStates.has(peerId)) {
+      this.remoteStates.delete(peerId);
+      this.remoteContributionIds.delete(peerId);
+      this.remoteLastSeq.delete(peerId);
+      this.remoteLastMoveSeq.delete(peerId);
+      changed = true;
+    }
+    // Also reset fallback if single-peer match
+    if (this.localState.holderId === peerId) {
+      this.localState = {
+        ...this.localState,
+        isHolding: false,
+        holderAnchor: null,
+      };
+      changed = true;
+    }
+    return changed;
+  }
+
+  /**
+   * Creates a state request to query active peers for their bouquet states.
+   */
+  public createStateRequest(timestamp = Date.now()): BouquetSyncMessage {
+    return {
+      type: "BOUQUET_STATE_REQ",
+      senderId: this.clientId,
+      ownerId: this.clientId,
+      timestamp,
+      seq: ++this.localSeq,
+    };
+  }
+
+  /**
+   * Creates an authoritative state snapshot of the local participant's bouquet.
    */
   public createStateSyncMessage(timestamp = Date.now()): BouquetSyncMessage {
     return {
       type: "BOUQUET_STATE_SYNC",
       senderId: this.clientId,
+      ownerId: this.clientId,
       timestamp,
       seq: ++this.localSeq,
-      stateSnapshot: {
-        contributions: this.state.contributions.map((c) => ({ ...c })),
-        holderId: this.state.holderId,
-        holderAnchor: this.state.holderAnchor ? { ...this.state.holderAnchor } : null,
-        isHolding: this.state.isHolding,
-        version: this.state.version,
-        lastUpdated: this.state.lastUpdated,
-        primaryFlower: this.state.primaryFlower,
-        secondaryFlower: this.state.secondaryFlower,
-        activeCompositionMode: this.state.activeCompositionMode,
-        activeCompositionId: this.state.activeCompositionId,
-        customComposition: this.state.customComposition,
-        customCatalog: this.state.customCatalog,
-      },
+      version: this.localState.version,
+      stateSnapshot: this.createStateSnapshot(),
     };
   }
 
   /**
-   * Ingests, validates, deduplicates, and reconciles an incoming DataChannel message.
+   * Ingests, validates, deduplicates, and routes an incoming DataChannel message.
    *
    * Guarantees:
    * - Ignores self-echoed messages.
-   * - Deduplicates retransmitted contributions.
-   * - Reconciles simultaneous contributions without losing either one.
-   * - Merges late-join and reconnect state snapshots without dropping local contributions.
+   * - Movement messages use independent moveSeq checks and never block/drop state messages.
+   * - Authoritative state messages use monotonically increasing versioning & deterministic reconciliation.
+   * - Missing remote bouquets on movement trigger auto-healing state sync requests.
+   * - localState is 100% immune to remote messages.
+   * - Simultaneous bouquets are preserved independently.
    */
-  public processIncomingMessage(msg: BouquetSyncMessage): {
+  public processIncomingMessage(
+    msg: BouquetSyncMessage,
+    senderIdentity?: string,
+  ): {
     stateChanged: boolean;
     newContribution?: BouquetContribution;
     requiresStateSyncReply?: boolean;
+    targetOwnerId?: string;
   } {
     // 1. Ignore self-echoed messages
-    if (msg.senderId === this.clientId) {
+    if (msg.senderId === this.clientId || (senderIdentity && senderIdentity === this.clientId)) {
       return { stateChanged: false };
     }
 
-    // 2. Monotonic sequence filtering per remote peer
-    const lastSeq = this.remoteLastSeq.get(msg.senderId) || 0;
-    if (msg.seq <= lastSeq && msg.type !== "BOUQUET_STATE_REQ") {
-      // Out-of-order or duplicate packet
-      return { stateChanged: false };
-    }
-    this.remoteLastSeq.set(msg.senderId, msg.seq);
+    const peerId = senderIdentity || msg.senderId;
 
-    // 3. Peer is requesting current state (late join or reconnect)
+    // 2. Peer requesting state sync reply (late join, reconnect, or auto-healing recovery)
     if (msg.type === "BOUQUET_STATE_REQ") {
+      logBouquetSync("DECISION", {
+        senderId: peerId,
+        type: msg.type,
+        seq: msg.seq,
+        version: msg.version,
+        status: "ACCEPTED",
+        reason: "Peer requested authoritative state snapshot",
+      });
       return { stateChanged: false, requiresStateSyncReply: true };
     }
 
-    // 4. Ingest full state snapshot (from late join or reconnect)
-    if (msg.type === "BOUQUET_STATE_SYNC" && msg.stateSnapshot) {
-      const snap = msg.stateSnapshot;
+    // 3. Continuous holder movement (BOUQUET_MOVE)
+    // Filtered by independent moveSeq (or seq fallback) to prevent dropping state changes
+    if (msg.type === "BOUQUET_MOVE") {
+      const lastSeq = this.remoteLastSeq.get(peerId) || 0;
+      const lastMoveSeq = this.remoteLastMoveSeq.get(peerId) || 0;
 
-      // Stale or empty late-join protection:
-      // If local node already has active contributions and incoming snapshot has NONE,
-      // never allow the empty snapshot to clear local contributions or holder state.
-      if (this.state.contributions.length > 0 && snap.contributions.length === 0) {
+      if (msg.moveSeq !== undefined) {
+        if (msg.moveSeq <= lastMoveSeq && msg.moveSeq !== 0) {
+          return { stateChanged: false };
+        }
+        this.remoteLastMoveSeq.set(peerId, msg.moveSeq);
+      } else {
+        // Fallback for legacy messages without moveSeq: filter against general remoteLastSeq
+        if (msg.seq <= lastSeq && msg.seq !== 0) {
+          return { stateChanged: false };
+        }
+      }
+      this.remoteLastSeq.set(peerId, Math.max(lastSeq, msg.seq));
+
+      const existingPeer = this.remoteStates.get(peerId);
+      if (!existingPeer || !existingPeer.isActive || existingPeer.contributions.length === 0) {
+        // Self-healing: peer is moving a bouquet that we do not have or is inactive.
+        // Request immediate state sync from this peer!
+        logBouquetSync("DECISION", {
+          senderId: peerId,
+          type: msg.type,
+          seq: msg.seq,
+          version: msg.version,
+          status: "AUTO_HEAL_REQUESTED",
+          reason: "Received movement for missing or inactive peer bouquet; requesting state sync",
+        });
         return { stateChanged: false, requiresStateSyncReply: true };
       }
 
-      // Union contributions: never remove existing local contributions!
-      const combined = new Map<string, BouquetContribution>();
-      for (const c of this.state.contributions) {
-        combined.set(c.id, c);
-      }
-      let addedCount = 0;
-      for (const c of snap.contributions) {
-        if (!combined.has(c.id)) {
-          combined.set(c.id, c);
-          this.contributionIds.add(c.id);
-          addedCount++;
-        }
-      }
-
-      const reconciled = reconcileContributions(combined.values());
-
-      // Determine holder: the author of the latest reconciled contribution, or snapshot holder
-      let reconciledHolderId = snap.holderId;
-      if (reconciled.length > 0) {
-        reconciledHolderId = reconciled[reconciled.length - 1].contributorId;
-      }
-
-      const isLocalHolder = reconciledHolderId === this.clientId;
-      const latestContribution = reconciled.length > 0 ? reconciled[reconciled.length - 1] : undefined;
-      const newVersion = Math.max(this.state.version, snap.version) + (addedCount > 0 ? 1 : 0);
-
-      this.state = {
-        contributions: reconciled,
-        holderId: reconciledHolderId,
-        holderAnchor: isLocalHolder
-          ? this.state.holderAnchor
-          : snap.holderAnchor
-          ? { ...snap.holderAnchor }
-          : this.state.holderAnchor,
-        isHolding: isLocalHolder ? this.state.isHolding : snap.isHolding,
-        version: newVersion,
-        lastUpdated: Math.max(this.state.lastUpdated, snap.lastUpdated),
-        primaryFlower: latestContribution?.flower ?? snap.primaryFlower ?? this.state.primaryFlower ?? "rose",
-        secondaryFlower:
-          latestContribution?.secondaryFlower ??
-          latestContribution?.flower ??
-          snap.secondaryFlower ??
-          this.state.secondaryFlower ??
-          "rose",
-        activeCompositionMode: snap.activeCompositionMode ?? this.state.activeCompositionMode,
-        activeCompositionId: snap.activeCompositionId ?? this.state.activeCompositionId,
-        customComposition: snap.customComposition ?? this.state.customComposition,
-        customCatalog: snap.customCatalog ?? this.state.customCatalog,
+      const updatedPeerState: SharedBouquetState = {
+        ...existingPeer,
+        holderAnchor: msg.anchor !== undefined ? msg.anchor : existingPeer.holderAnchor,
+        isHolding: msg.isHolding ?? existingPeer.isHolding,
+        lastUpdated: Math.max(existingPeer.lastUpdated, msg.timestamp),
       };
-
-      return { stateChanged: true };
+      this.remoteStates.set(peerId, updatedPeerState);
+      return { stateChanged: true, targetOwnerId: peerId };
     }
 
-    // Ingest explicit composition activation from remote peer
-    if (msg.type === "BOUQUET_COMPOSITION_SET") {
-      const mode = msg.compositionMode ?? this.state.activeCompositionMode;
-      this.state = {
-        ...this.state,
-        activeCompositionMode: mode,
-        activeCompositionId: msg.compositionId ?? this.state.activeCompositionId,
-        customComposition: mode === "single" ? (msg.customComposition !== undefined ? msg.customComposition : this.state.customComposition) : undefined,
-        customCatalog: msg.customCatalog !== undefined ? msg.customCatalog : this.state.customCatalog,
-        version: this.state.version + 1,
-        lastUpdated: msg.timestamp,
-      };
-      return { stateChanged: true };
-    }
+    // Update general sequence tracker for this peer
+    const lastSeq = this.remoteLastSeq.get(peerId) || 0;
+    this.remoteLastSeq.set(peerId, Math.max(lastSeq, msg.seq));
 
-    // 5. Ingest remote contribution
-    if (msg.type === "BOUQUET_CONTRIBUTE" && msg.contribution) {
-      const c = msg.contribution;
+    // For state-changing messages (BOUQUET_STATE_SYNC, BOUQUET_CONTRIBUTE, BOUQUET_CLEAR, BOUQUET_COMPOSITION_SET),
+    // we use authoritative versioning and reconciliation, NEVER monotonic movement sequence filtering!
+    const existingPeer = this.remoteStates.get(peerId);
 
-      // Deduplication: ignore if we already have this contribution
-      if (this.contributionIds.has(c.id)) {
+    // 4. Ingest authoritative full remote state snapshot (BOUQUET_STATE_SYNC)
+    if (msg.type === "BOUQUET_STATE_SYNC" && msg.stateSnapshot) {
+      const snap = msg.stateSnapshot;
+      const isStale = existingPeer && snap.version < existingPeer.version;
+      const isDuplicate =
+        existingPeer &&
+        snap.version === existingPeer.version &&
+        snap.contributions.length <= existingPeer.contributions.length;
+
+      if (isStale || isDuplicate) {
+        logBouquetSync("DECISION", {
+          senderId: peerId,
+          type: msg.type,
+          seq: msg.seq,
+          version: snap.version,
+          status: isStale ? "STALE_VERSION_DROPPED" : "DUPLICATE_SNAPSHOT_DROPPED",
+          reason: `Snapshot v${snap.version} <= existing v${existingPeer?.version}`,
+        });
         return { stateChanged: false };
       }
 
-      this.contributionIds.add(c.id);
+      const reconciled = reconcileContributions(snap.contributions);
+      const latest = reconciled.length > 0 ? reconciled[reconciled.length - 1] : undefined;
+      const newVersion = Math.max(existingPeer?.version || 0, snap.version);
+      const isPeerCurrentlyHolding = Boolean(
+        existingPeer &&
+        existingPeer.holderId === peerId &&
+        existingPeer.isHolding &&
+        existingPeer.isActive !== false &&
+        existingPeer.contributions.length > 0
+      );
+      const resolvedPrimary =
+        isPeerCurrentlyHolding && existingPeer?.primaryFlower
+          ? existingPeer.primaryFlower
+          : (snap.primaryFlower ?? latest?.flower ?? "rose");
+      const resolvedSecondary =
+        isPeerCurrentlyHolding && existingPeer?.secondaryFlower
+          ? existingPeer.secondaryFlower
+          : (snap.secondaryFlower ?? latest?.secondaryFlower ?? latest?.flower ?? "rose");
+      const resolvedSlots =
+        isPeerCurrentlyHolding && existingPeer?.slots && existingPeer.slots.length > 0
+          ? existingPeer.slots
+          : (snap.slots ??
+            msg.slots ??
+            computeBouquetSlots(resolvedPrimary, resolvedSecondary, snap.customComposition));
 
-      // Reconcile and append contribution without losing any existing items
-      const updatedContributions = reconcileContributions([...this.state.contributions, c]);
-
-      // Holder becomes the author of the latest contribution in the reconciled list
-      const latestContributor = updatedContributions[updatedContributions.length - 1].contributorId;
-
-      this.state = {
-        ...this.state,
-        contributions: updatedContributions,
-        holderId: latestContributor,
-        holderAnchor: msg.anchor !== undefined ? msg.anchor : this.state.holderAnchor,
-        isHolding: msg.isHolding ?? true,
-        version: this.state.version + 1,
-        lastUpdated: Math.max(this.state.lastUpdated, msg.timestamp),
-        primaryFlower: c.flower,
-        secondaryFlower: c.secondaryFlower ?? c.flower,
+      const newPeerState: SharedBouquetState = {
+        contributions: reconciled,
+        ownerId: peerId,
+        holderId: peerId,
+        holderAnchor: snap.holderAnchor ? { ...snap.holderAnchor } : null,
+        isHolding: snap.isHolding,
+        isActive: snap.isActive ?? (reconciled.length > 0),
+        version: newVersion,
+        lastUpdated: Math.max(existingPeer?.lastUpdated || 0, snap.lastUpdated),
+        primaryFlower: resolvedPrimary,
+        secondaryFlower: resolvedSecondary,
+        activeCompositionMode: snap.activeCompositionMode ?? existingPeer?.activeCompositionMode ?? "all",
+        activeCompositionId: snap.activeCompositionId ?? existingPeer?.activeCompositionId ?? "lily_rose",
+        customComposition: snap.customComposition ?? existingPeer?.customComposition,
+        customCatalog: snap.customCatalog ?? existingPeer?.customCatalog,
+        slots: resolvedSlots,
       };
 
-      return { stateChanged: true, newContribution: c };
+      this.remoteStates.set(peerId, newPeerState);
+      this.remoteContributionIds.set(peerId, new Set(reconciled.map((c) => c.id)));
+
+      logBouquetSync("DECISION", {
+        senderId: peerId,
+        type: msg.type,
+        seq: msg.seq,
+        version: newVersion,
+        status: "SNAPSHOT_APPLIED",
+        reason: `${reconciled.length} flowers reconciled, active: ${newPeerState.isActive}`,
+      });
+
+      return { stateChanged: true, targetOwnerId: peerId };
     }
 
-    // 6. Ingest continuous holder hand movement
-    if (msg.type === "BOUQUET_MOVE") {
-      // Only apply anchor updates if the message sender is the acknowledged holder
-      if (this.state.holderId === msg.senderId) {
-        this.state = {
-          ...this.state,
-          holderAnchor: msg.anchor !== undefined ? msg.anchor : this.state.holderAnchor,
-          isHolding: msg.isHolding ?? this.state.isHolding,
-          lastUpdated: Math.max(this.state.lastUpdated, msg.timestamp),
+    // 5. Ingest remote contribution to peer's bouquet (BOUQUET_CONTRIBUTE)
+    if (msg.type === "BOUQUET_CONTRIBUTE" && msg.contribution) {
+      const c = msg.contribution;
+
+      let peerContribSet = this.remoteContributionIds.get(peerId);
+      if (!peerContribSet) {
+        peerContribSet = new Set<string>();
+        this.remoteContributionIds.set(peerId, peerContribSet);
+      }
+
+      // If full state snapshot is included, merge contributions for guaranteed completeness
+      const allContribs: BouquetContribution[] = msg.stateSnapshot
+        ? [...msg.stateSnapshot.contributions]
+        : existingPeer
+          ? [...existingPeer.contributions]
+          : [];
+
+      if (!allContribs.some((item) => item.id === c.id)) {
+        allContribs.push(c);
+      }
+
+      const reconciled = reconcileContributions(allContribs);
+      const isNewContribution = !peerContribSet.has(c.id);
+      for (const item of reconciled) {
+        peerContribSet.add(item.id);
+      }
+
+      const peerBase = existingPeer || this.createInitialBouquetState(peerId);
+      const targetVersion = msg.version !== undefined
+        ? Math.max(peerBase.version + 1, msg.version)
+        : peerBase.version + 1;
+
+      const isPeerCurrentlyHolding = Boolean(
+        existingPeer &&
+        existingPeer.holderId === peerId &&
+        existingPeer.isHolding &&
+        existingPeer.isActive !== false &&
+        existingPeer.contributions.length > 0
+      );
+      const resolvedPrimary =
+        isPeerCurrentlyHolding && existingPeer?.primaryFlower
+          ? existingPeer.primaryFlower
+          : (msg.primaryFlower ?? msg.stateSnapshot?.primaryFlower ?? c.flower);
+      const resolvedSecondary =
+        isPeerCurrentlyHolding && existingPeer?.secondaryFlower
+          ? existingPeer.secondaryFlower
+          : (msg.secondaryFlower ?? msg.stateSnapshot?.secondaryFlower ?? c.secondaryFlower ?? c.flower);
+      const resolvedSlots =
+        isPeerCurrentlyHolding && existingPeer?.slots && existingPeer.slots.length > 0
+          ? existingPeer.slots
+          : (msg.slots ??
+            msg.stateSnapshot?.slots ??
+            computeBouquetSlots(
+              resolvedPrimary,
+              resolvedSecondary,
+              msg.customComposition ?? msg.stateSnapshot?.customComposition
+            ));
+
+      const updatedPeerState: SharedBouquetState = {
+        ...peerBase,
+        contributions: reconciled,
+        ownerId: peerId,
+        holderId: peerId,
+        holderAnchor: msg.anchor !== undefined ? msg.anchor : peerBase.holderAnchor,
+        isHolding: msg.isHolding ?? true,
+        isActive: true,
+        version: targetVersion,
+        lastUpdated: Math.max(peerBase.lastUpdated, msg.timestamp),
+        primaryFlower: resolvedPrimary,
+        secondaryFlower: resolvedSecondary,
+        activeCompositionMode: msg.compositionMode ?? peerBase.activeCompositionMode ?? "all",
+        activeCompositionId: msg.compositionId ?? peerBase.activeCompositionId ?? "lily_rose",
+        customComposition: msg.customComposition ?? peerBase.customComposition,
+        customCatalog: msg.customCatalog ?? peerBase.customCatalog,
+        slots: resolvedSlots,
+      };
+
+      this.remoteStates.set(peerId, updatedPeerState);
+
+      logBouquetSync("DECISION", {
+        senderId: peerId,
+        type: msg.type,
+        seq: msg.seq,
+        version: targetVersion,
+        status: isNewContribution ? "CONTRIBUTION_ADDED" : "CONTRIBUTION_UPDATED",
+        reason: `Total flowers: ${reconciled.length}`,
+      });
+
+      return {
+        stateChanged: true,
+        newContribution: isNewContribution ? c : undefined,
+        targetOwnerId: peerId,
+      };
+    }
+
+    // 6. Ingest remote composition activation (BOUQUET_COMPOSITION_SET)
+    if (msg.type === "BOUQUET_COMPOSITION_SET") {
+      const peerBase = existingPeer || this.createInitialBouquetState(peerId);
+      const mode = msg.compositionMode ?? peerBase.activeCompositionMode;
+      const targetVersion = msg.version !== undefined
+        ? Math.max(peerBase.version + 1, msg.version)
+        : peerBase.version + 1;
+      const effectiveCustom =
+        mode === "single"
+          ? msg.customComposition !== undefined
+            ? msg.customComposition
+            : peerBase.customComposition
+          : undefined;
+      const isPeerCurrentlyHolding = Boolean(
+        peerBase.holderId === peerId &&
+        peerBase.isHolding &&
+        peerBase.isActive !== false &&
+        peerBase.contributions.length > 0
+      );
+      const resolvedSlots =
+        isPeerCurrentlyHolding && mode === "all" && peerBase.slots && peerBase.slots.length > 0
+          ? peerBase.slots
+          : (msg.slots ??
+            computeBouquetSlots(
+              peerBase.primaryFlower || "rose",
+              peerBase.secondaryFlower || "rose",
+              effectiveCustom
+            ));
+
+      const updatedPeerState: SharedBouquetState = {
+        ...peerBase,
+        activeCompositionMode: mode,
+        activeCompositionId: msg.compositionId ?? peerBase.activeCompositionId,
+        customComposition: effectiveCustom,
+        customCatalog: msg.customCatalog !== undefined ? msg.customCatalog : peerBase.customCatalog,
+        version: targetVersion,
+        lastUpdated: msg.timestamp,
+        slots: resolvedSlots,
+      };
+      this.remoteStates.set(peerId, updatedPeerState);
+
+      logBouquetSync("DECISION", {
+        senderId: peerId,
+        type: msg.type,
+        seq: msg.seq,
+        version: targetVersion,
+        status: "COMPOSITION_SET",
+      });
+
+      return { stateChanged: true, targetOwnerId: peerId };
+    }
+
+    // 7. Ingest remote bouquet clear (BOUQUET_CLEAR)
+    if (msg.type === "BOUQUET_CLEAR") {
+      if (existingPeer) {
+        if (msg.version !== undefined && msg.version < existingPeer.version) {
+          logBouquetSync("DECISION", {
+            senderId: peerId,
+            type: msg.type,
+            seq: msg.seq,
+            version: msg.version,
+            status: "STALE_CLEAR_DROPPED",
+            reason: `msg.version ${msg.version} < existing ${existingPeer.version}`,
+          });
+          return { stateChanged: false };
+        }
+
+        const targetVersion = msg.version !== undefined
+          ? Math.max(existingPeer.version + 1, msg.version)
+          : existingPeer.version + 1;
+
+        const clearedPeerState: SharedBouquetState = {
+          ...existingPeer,
+          contributions: [],
+          isActive: false,
+          isHolding: false,
+          holderAnchor: null,
+          version: targetVersion,
+          lastUpdated: msg.timestamp,
         };
-        return { stateChanged: true };
+        this.remoteStates.set(peerId, clearedPeerState);
+        this.remoteContributionIds.get(peerId)?.clear();
+
+        logBouquetSync("DECISION", {
+          senderId: peerId,
+          type: msg.type,
+          seq: msg.seq,
+          version: targetVersion,
+          status: "BOUQUET_CLEARED",
+        });
+
+        return { stateChanged: true, targetOwnerId: peerId };
       }
       return { stateChanged: false };
     }
@@ -798,3 +1407,5 @@ export class SharedBouquetManager {
     return { stateChanged: false };
   }
 }
+
+export { SharedBouquetManager as ParticipantBouquetManager };

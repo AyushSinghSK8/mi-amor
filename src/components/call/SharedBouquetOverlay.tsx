@@ -20,8 +20,8 @@
 
 import React, { useEffect, useRef } from "react";
 import * as THREE from "three";
-import { SharedBouquetComposer } from "@/components/garden/flowers/Bouquet";
-import { SharedBouquetState, TwoHandAnchor } from "@/lib/call/bouquetSyncTypes";
+import { SharedBouquetComposer, BouquetSwayUpdateOptions } from "@/components/garden/flowers/Bouquet";
+import { SharedBouquetState, TwoHandAnchor, logBouquetSync } from "@/lib/call/bouquetSyncTypes";
 import {
   deserializeComposition,
   deserializeCatalog,
@@ -37,34 +37,63 @@ export interface SharedBouquetOverlayProps {
   bouquetStateRef?: React.RefObject<SharedBouquetState | null>;
   /** Whether the participant represented by this video panel is the active bouquet holder */
   isHolder: boolean;
+  /** Whether the participant is the bouquet owner (alias for isHolder in participant-owned model) */
+  isOwner?: boolean;
   /** Whether this panel's video is horizontally mirrored (local camera) */
   isMirrored?: boolean;
   /** Reference to the video element for aspect-ratio and object-cover alignment */
   videoRef?: React.RefObject<HTMLVideoElement | null>;
   /** Optional custom CSS classes */
   className?: string;
+  /** Whether individual flower cantilever sway is enabled (Stage 4, defaults to true) */
+  enableBotanicalSway?: boolean;
+  /** Whether secondary foliage, filler and ribbon motion is enabled (defaults to true) */
+  enableSecondaryMotion?: boolean;
+  /** Sway intensity multiplier (defaults to 0.70 for elegant video call presence) */
+  swayIntensity?: number;
 }
 
 export const SharedBouquetOverlay: React.FC<SharedBouquetOverlayProps> = ({
   bouquetState,
   bouquetStateRef,
   isHolder,
+  isOwner,
   isMirrored = false,
   videoRef,
   className = "",
+  enableBotanicalSway = true,
+  enableSecondaryMotion = true,
+  swayIntensity = 0.70,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   // Keep latest props in refs for animation loop access without restarting
-  const isHolderRef = useRef<boolean>(isHolder);
+  const effectiveIsHolder = isOwner !== undefined ? isOwner : isHolder;
+  const isHolderRef = useRef<boolean>(effectiveIsHolder);
   const isMirroredRef = useRef<boolean>(isMirrored);
   const bouquetStatePropRef = useRef<SharedBouquetState | null | undefined>(bouquetState);
+  const enableBotanicalSwayRef = useRef<boolean>(enableBotanicalSway);
+  const enableSecondaryMotionRef = useRef<boolean>(enableSecondaryMotion);
+  const swayIntensityRef = useRef<number>(swayIntensity);
+  const composerRef = useRef<SharedBouquetComposer | null>(null);
 
   useEffect(() => {
-    isHolderRef.current = isHolder;
+    isHolderRef.current = isOwner !== undefined ? isOwner : isHolder;
     isMirroredRef.current = isMirrored;
     bouquetStatePropRef.current = bouquetState;
-  }, [isHolder, isMirrored, bouquetState]);
+    enableBotanicalSwayRef.current = enableBotanicalSway;
+    enableSecondaryMotionRef.current = enableSecondaryMotion;
+    swayIntensityRef.current = swayIntensity;
+  }, [isHolder, isOwner, isMirrored, bouquetState, enableBotanicalSway, enableSecondaryMotion, swayIntensity]);
+
+  // Cleanly reset transforms if botanical sway or secondary motion is disabled at runtime
+  useEffect(() => {
+    if (!enableBotanicalSway && composerRef.current) {
+      composerRef.current.resetIndividualSway();
+    } else if (!enableSecondaryMotion && composerRef.current) {
+      composerRef.current.resetSecondaryMotion();
+    }
+  }, [enableBotanicalSway, enableSecondaryMotion]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -115,9 +144,19 @@ export const SharedBouquetOverlay: React.FC<SharedBouquetOverlayProps> = ({
     const composer = new SharedBouquetComposer({
       baseScale: 0.85,
       enableSway: true,
+      enableIndividualSway: enableBotanicalSwayRef.current,
     });
     scene.add(composer.group);
     composer.group.visible = false;
+    composerRef.current = composer;
+
+    // Pre-allocated sway options struct to avoid per-frame allocations in 60fps loop
+    const swayOptions: BouquetSwayUpdateOptions = {
+      enableIndividualSway: enableBotanicalSwayRef.current,
+      swayIntensity: swayIntensityRef.current,
+      enableSecondaryMotion: enableSecondaryMotionRef.current,
+      pausedSlotIndex: null,
+    };
 
     // 3. Motion Filtering & Coordinate Smoothing State
     const motionState = {
@@ -125,7 +164,7 @@ export const SharedBouquetOverlay: React.FC<SharedBouquetOverlayProps> = ({
       currentPos: { x: 0, y: 0 },
       lastFilteredTarget: { x: 0, y: 0 },
       smoothedSpan: 0.22,
-      lastSyncedVersion: -1,
+      lastSyncedVersion: -999,
       lastKnownAnchor: { x: 0.5, y: 0.6 } as TwoHandAnchor,
     };
 
@@ -186,9 +225,23 @@ export const SharedBouquetOverlay: React.FC<SharedBouquetOverlayProps> = ({
       const hasContributions = contributions.length > 0;
       const isCurrentHolder = isHolderRef.current;
 
-      // Incremental synchronization check
+      // Visibility & smooth transition scaling:
+      // The bouquet is visible when:
+      // 1. Participant is the acknowledged holder (isCurrentHolder === true)
+      // 2. Contributions exist in the bouquet (hasContributions === true)
+      // 3. The bouquet state is active (isActive !== false)
+      const shouldBeVisible = Boolean(isCurrentHolder && hasContributions && state?.isActive !== false);
+
+      // Incremental synchronization check:
+      // Reconstruct bouquet if:
+      // 1. Bouquet should be visible but composer hasn't built slots yet (!composer.built)
+      // 2. Version changed (currentVersion !== motionState.lastSyncedVersion)
       const currentVersion = state?.version ?? (hasContributions ? contributions.length : 0);
-      if (currentVersion !== motionState.lastSyncedVersion) {
+      const needsSync =
+        (shouldBeVisible && !composer.built) ||
+        (currentVersion !== motionState.lastSyncedVersion);
+
+      if (needsSync) {
         motionState.lastSyncedVersion = currentVersion;
 
         // Ingest and register any custom composition or catalog sent over LiveKit
@@ -218,21 +271,20 @@ export const SharedBouquetOverlay: React.FC<SharedBouquetOverlayProps> = ({
           contributions,
           state?.primaryFlower,
           state?.secondaryFlower,
+          state?.slots,
         );
-      }
 
-      // Visibility & smooth transition scaling:
-      // The bouquet is visible ONLY when:
-      // 1. Participant is the acknowledged holder
-      // 2. Contributions exist in the shared bouquet
-      // 3. Hands are actively cupped/holding (state.isHolding === true)
-      // 4. Remote holder data is not stale (>5s without update implies tracking lost or disconnected)
-      const isHolding = Boolean(state?.isHolding);
-      const nowWall = Date.now();
-      const isStale = Boolean(
-        state?.lastUpdated && state.lastUpdated > 0 && nowWall - state.lastUpdated > 5000,
-      );
-      const shouldBeVisible = Boolean(isCurrentHolder && hasContributions && isHolding && !isStale);
+        if (hasContributions || composer.built) {
+          logBouquetSync("RECONSTRUCT", {
+            ownerId: state?.ownerId || undefined,
+            version: currentVersion,
+            flowerCount: contributions.length,
+            slotsBuilt: composer.getBloomCount(),
+            species: composer.getSlots().map((s) => s.flowerType),
+            status: composer.built ? "SUCCESS" : "FAILED",
+          });
+        }
+      }
       const targetScale = shouldBeVisible ? 1.0 : 0.0;
       const scaleSpeed = shouldBeVisible ? 10.0 : 14.0;
       motionState.currentScale +=
@@ -263,8 +315,13 @@ export const SharedBouquetOverlay: React.FC<SharedBouquetOverlayProps> = ({
           }
         }
 
-        // Active holder anchor (retaining last known anchor to prevent sudden jumps)
-        const activeAnchor = state?.holderAnchor || motionState.lastKnownAnchor;
+        // Active holder anchor:
+        // When hands are actively holding, anchor to tracked cupped hands.
+        // During release fade-out, retain lastKnownAnchor so the bouquet fades out in place
+        // without snapping to a resting pedestal.
+        const restingPedestalAnchor: TwoHandAnchor = { x: 0.5, y: 0.65, span: 0.22 };
+        const activeAnchor =
+          state?.holderAnchor || motionState.lastKnownAnchor || restingPedestalAnchor;
         if (state?.holderAnchor) {
           motionState.lastKnownAnchor = state.holderAnchor;
         }
@@ -349,13 +406,17 @@ export const SharedBouquetOverlay: React.FC<SharedBouquetOverlayProps> = ({
           panelScaleFactor * spanFactor * motionState.currentScale * bouquetScaleMultiplier;
         composer.group.scale.setScalar(finalVisualScale);
 
-        // Organic sway and breathing animation
-        composer.update(t);
+        // Stage 4: Organic whole-bouquet breathing and individual flower-head cantilever sway
+        swayOptions.enableIndividualSway = enableBotanicalSwayRef.current;
+        swayOptions.swayIntensity = swayIntensityRef.current;
+        swayOptions.enableSecondaryMotion = enableSecondaryMotionRef.current;
+        composer.update(t, swayOptions);
 
         renderer.render(scene, camera);
       } else {
         if (composer.group.visible) {
           composer.group.visible = false;
+          composer.resetIndividualSway();
           renderer.clear();
         }
       }
@@ -368,7 +429,9 @@ export const SharedBouquetOverlay: React.FC<SharedBouquetOverlayProps> = ({
       cancelAnimationFrame(animId);
       observer.disconnect();
 
+      composer.resetIndividualSway();
       composer.dispose();
+      composerRef.current = null;
       renderer.dispose();
       if (canvas.parentElement) {
         canvas.parentElement.removeChild(canvas);

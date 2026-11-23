@@ -1,5 +1,15 @@
 import * as THREE from "three";
 import lilyumData from "./lilyumData.json";
+import {
+  getSharpDotTexture,
+  getSoftGlowTexture,
+  organicHarmonicSway,
+  isReducedMotionPreferred,
+  BOTANICAL_MOTION_PROFILES,
+  srgbToLinear,
+} from "./flowers/baseUtils";
+
+export { getSharpDotTexture, getSoftGlowTexture };
 
 // ─── Math & Easing Helpers ────────────────────────────────────────────────────
 
@@ -22,10 +32,21 @@ interface MidribResult {
  * Numerical integration of differential curve along length L over K segments.
  * Exactly ports Python: midrib(L, a0, curl, K=40)
  */
-function midrib(L: number, a0: number, curl: number, K = 40): MidribResult {
-  const us = new Float32Array(K + 1);
-  const r = new Float32Array(K + 1);
-  const h = new Float32Array(K + 1);
+function midrib(
+  L: number,
+  a0: number,
+  curl: number,
+  K = 40,
+  targetResult?: MidribResult,
+): MidribResult {
+  const res = targetResult || {
+    us: new Float32Array(K + 1),
+    r: new Float32Array(K + 1),
+    h: new Float32Array(K + 1),
+  };
+  const us = res.us;
+  const r = res.r;
+  const h = res.h;
   const ds = L / K;
   let sumR = 0;
   let sumH = 0;
@@ -39,17 +60,19 @@ function midrib(L: number, a0: number, curl: number, K = 40): MidribResult {
     r[i] = sumR;
     h[i] = sumH;
   }
-  return { us, r, h };
+  return res;
 }
 
 /**
  * Fast O(1) linear interpolation along integrated midrib curve.
+ * Accepts an optional `out` object to eliminate per-point heap allocations.
  */
 function interpMidrib(
   u: number,
   rArr: Float32Array,
   hArr: Float32Array,
   K = 40,
+  out?: { r: number; h: number },
 ): { r: number; h: number } {
   const clampedU = Math.max(0, Math.min(1, u));
   const idx = clampedU * K;
@@ -58,73 +81,21 @@ function interpMidrib(
 
   const r = rArr[i] + (rArr[i + 1] - rArr[i]) * frac;
   const h = hArr[i] + (hArr[i + 1] - hArr[i]) * frac;
+  if (out) {
+    out.r = r;
+    out.h = h;
+    return out;
+  }
   return { r, h };
 }
 
-// ─── Particle Textures (Solid Pointillism Core + Ethereal Glow Halo) ───────────
 
-let cachedSharpTexture: THREE.Texture | null = null;
-let cachedGlowTexture: THREE.Texture | null = null;
 
-export function getSharpDotTexture(): THREE.Texture {
-  if (cachedSharpTexture) return cachedSharpTexture;
-  if (typeof document === "undefined") return new THREE.Texture();
 
-  const canvas = document.createElement("canvas");
-  canvas.width = 32;
-  canvas.height = 32;
-  const ctx = canvas.getContext("2d");
-  if (ctx) {
-    const grad = ctx.createRadialGradient(16, 16, 0, 16, 16, 16);
-    grad.addColorStop(0.0, "rgba(255, 255, 255, 1.0)");
-    grad.addColorStop(0.65, "rgba(255, 255, 255, 1.0)");
-    grad.addColorStop(0.85, "rgba(255, 255, 255, 0.6)");
-    grad.addColorStop(1.0, "rgba(255, 255, 255, 0.0)");
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, 32, 32);
-  }
-
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.generateMipmaps = true;
-  texture.minFilter = THREE.LinearMipmapLinearFilter;
-  cachedSharpTexture = texture;
-  return texture;
-}
-
-export function getSoftGlowTexture(): THREE.Texture {
-  if (cachedGlowTexture) return cachedGlowTexture;
-  if (typeof document === "undefined") return new THREE.Texture();
-
-  const canvas = document.createElement("canvas");
-  canvas.width = 64;
-  canvas.height = 64;
-  const ctx = canvas.getContext("2d");
-  if (ctx) {
-    const grad = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
-    grad.addColorStop(0.0, "rgba(255, 255, 255, 0.7)");
-    grad.addColorStop(0.25, "rgba(255, 255, 255, 0.35)");
-    grad.addColorStop(0.6, "rgba(255, 255, 255, 0.08)");
-    grad.addColorStop(1.0, "rgba(255, 255, 255, 0.0)");
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, 64, 64);
-  }
-
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.generateMipmaps = true;
-  texture.minFilter = THREE.LinearMipmapLinearFilter;
-  cachedGlowTexture = texture;
-  return texture;
-}
-
-/**
- * Exact sRGB to Linear conversion for Three.js SRGBColorSpace pipeline.
- */
-function srgbToLinear(c255: number): number {
-  const c = Math.min(1, Math.max(0, c255 / 255));
-  return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
-}
 
 // ─── LilyumEngine Class ───────────────────────────────────────────────────────
+
+import { AddPointFn, AddPointDirectFn } from "./flowers/GardenBackdrop";
 
 interface DustParticle {
   ux: number;
@@ -151,6 +122,18 @@ export class LilyumEngine {
 
   // Ambient stardust seeds for full-viewport atmosphere
   private dustParticles: DustParticle[] = [];
+  private headWorldPos = { x: 0, y: -29.6, z: 0 };
+
+  // Reusable scratch buffers and objects to eliminate per-frame allocations
+  private midribResult: MidribResult = {
+    us: new Float32Array(41),
+    r: new Float32Array(41),
+    h: new Float32Array(41),
+  };
+  private interpResult = { r: 0, h: 0 };
+  private pIdx = 0;
+  private addPointBound: AddPointFn;
+  private addPointDirectBound: AddPointDirectFn;
 
   // Cached constants from Python
   private readonly W = lilyumData.W;
@@ -197,7 +180,7 @@ export class LilyumEngine {
       map: getSoftGlowTexture(),
       vertexColors: true,
       transparent: true,
-      opacity: 0.20,
+      opacity: 0.14, // Calibrated for subtle optical bloom: eliminates washed-out highlights and blurry halos
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
@@ -205,6 +188,10 @@ export class LilyumEngine {
 
     this.group.add(this.pointsMesh);
     this.group.add(this.glowMesh);
+
+    // Pre-bind callbacks once to avoid closure allocations in animation loop
+    this.addPointBound = this.addPoint.bind(this);
+    this.addPointDirectBound = this.addPointDirect.bind(this);
 
     // Initialize deterministic stardust across viewport
     this.initDust();
@@ -219,13 +206,14 @@ export class LilyumEngine {
       s = (s * 1664525 + 1013904223) >>> 0;
       return s / 4294967296;
     };
-    for (let i = 0; i < 750; i++) {
+    // Calibrated atmospheric dust count: 450 particles (reduced from 750 to eliminate clutter)
+    for (let i = 0; i < 450; i++) {
       this.dustParticles.push({
         ux: rand(),
         uy: rand(),
-        sp: 7 + rand() * 16,
+        sp: 4 + rand() * 10, // Gentle drift speed [4, 14] units/s (was [7, 23])
         ph: rand() * Math.PI * 2,
-        f: 1.2 + rand() * 3.0,
+        f: 0.8 + rand() * 2.2, // Gentle shimmer frequency [0.8, 3.0] rad/s (was [1.2, 4.2])
       });
     }
   }
@@ -251,71 +239,107 @@ export class LilyumEngine {
     }
   }
 
-  private stemX(s: number, t: number): number {
-    const sway = 10 * this.S * Math.sin(0.9 * t);
+  private stemX(s: number, t: number, motionScale?: number): number {
+    const profile = BOTANICAL_MOTION_PROFILES.lily;
+    const scale = motionScale !== undefined ? motionScale : (isReducedMotionPreferred() ? 0.0 : 1.0);
+    const phaseLag = (1.0 - s) * 0.35;
+    const sway =
+      scale *
+      profile.stemSwayMax *
+      this.S *
+      organicHarmonicSway(t - phaseLag, profile.baseFrequency, profile.phaseOffset);
     return this.gx + 30 * this.S * Math.sin(2.2 * s) + sway * (s * s);
   }
 
-  private stemY(s: number): number {
-    return this.gy - s * this.HS;
+  private stemY(s: number, t?: number, motionScale?: number): number {
+    const profile = BOTANICAL_MOTION_PROFILES.lily;
+    const scale = motionScale !== undefined ? motionScale : (isReducedMotionPreferred() ? 0.0 : 1.0);
+    const sway =
+      t !== undefined
+        ? scale *
+          profile.stemSwayMax *
+          this.S *
+          organicHarmonicSway(t, profile.baseFrequency, profile.phaseOffset) *
+          (s * s)
+        : 0;
+    const drop = (sway * sway) / (2.0 * Math.max(1.0, this.HS));
+    return this.gy - s * this.HS + drop;
+  }
+
+  private addPoint(x: number, y: number, z: number, r: number, g: number, b: number): void {
+    if (this.pIdx >= this.maxParticles) return;
+    const i3 = this.pIdx * 3;
+    this.positions[i3] = x - this.W / 2;
+    this.positions[i3 + 1] = this.H / 2 - y;
+    this.positions[i3 + 2] = z * 0.5;
+
+    this.colors[i3] = srgbToLinear(r);
+    this.colors[i3 + 1] = srgbToLinear(g);
+    this.colors[i3 + 2] = srgbToLinear(b);
+    this.pIdx++;
+  }
+
+  private addPointDirect(wx: number, wy: number, wz: number, r: number, g: number, b: number): void {
+    if (this.pIdx >= this.maxParticles) return;
+    const i3 = this.pIdx * 3;
+    this.positions[i3] = wx;
+    this.positions[i3 + 1] = wy;
+    this.positions[i3 + 2] = wz * 0.5;
+
+    this.colors[i3] = srgbToLinear(r);
+    this.colors[i3 + 1] = srgbToLinear(g);
+    this.colors[i3 + 2] = srgbToLinear(b);
+    this.pIdx++;
   }
 
   /**
    * Main update function: ports Python's render(t, buf) mathematically.
    */
   update(t: number) {
-    let pIdx = 0;
-
-    // Helper for Python screen coordinates: converts (x, y) in 720x1280 into Three.js world space
-    const addPoint = (x: number, y: number, z: number, r: number, g: number, b: number) => {
-      if (pIdx >= this.maxParticles) return;
-      const i3 = pIdx * 3;
-      this.positions[i3] = x - this.W / 2;
-      this.positions[i3 + 1] = this.H / 2 - y;
-      this.positions[i3 + 2] = z * 0.5;
-
-      this.colors[i3] = srgbToLinear(r);
-      this.colors[i3 + 1] = srgbToLinear(g);
-      this.colors[i3 + 2] = srgbToLinear(b);
-      pIdx++;
-    };
-
-    // Direct world coordinates helper for full-viewport atmosphere and terrain
-    const addPointDirect = (wx: number, wy: number, wz: number, r: number, g: number, b: number) => {
-      if (pIdx >= this.maxParticles) return;
-      const i3 = pIdx * 3;
-      this.positions[i3] = wx;
-      this.positions[i3 + 1] = wy;
-      this.positions[i3 + 2] = wz * 0.5;
-
-      this.colors[i3] = srgbToLinear(r);
-      this.colors[i3 + 1] = srgbToLinear(g);
-      this.colors[i3 + 2] = srgbToLinear(b);
-      pIdx++;
-    };
+    this.pIdx = 0;
+    const addPoint = this.addPointBound;
+    const addPointDirect = this.addPointDirectBound;
 
     // Lifecycle timeline variables
     const g = smooth(t / this.T_STEM);
     const e = smooth((t - this.T_B0) / (this.T_B1 - this.T_B0));
     const rev = smooth((t - this.T_STEM + 0.3) / 1.6);
 
-    const hx = this.stemX(1.0, t);
-    const hy = this.stemY(1.0);
+    const motionScale = isReducedMotionPreferred() ? 0.0 : 1.0;
 
-    // 1. Ambient Twinkling Dust across the ENTIRE viewport (Requirement 8)
+    const hx = this.stemX(1.0, t, motionScale);
+    const hy = this.stemY(1.0, undefined, motionScale);
+    this.headWorldPos.x = hx - this.W / 2;
+    this.headWorldPos.y = this.H / 2 - hy;
+    this.headWorldPos.z = 0;
+
+    // 1. Ambient Atmospheric Stardust across the ENTIRE viewport (Requirement 8)
     const halfH = this.viewH / 2;
     const bottomY = this.centerY - halfH;
+    const headWorldX = this.headWorldPos.x;
+    const headWorldY = this.headWorldPos.y;
 
     for (let i = 0; i < this.dustParticles.length; i++) {
       const d = this.dustParticles[i];
-      const tw =
-        0.35 + 0.65 * (Math.sin(t * d.f + d.ph) > 0.2 ? 1 : 0);
+
+      // Smooth harmonic breathing shimmer (eliminates jarring binary strobe flicker)
+      const shimmer = 0.5 + 0.5 * Math.sin(t * d.f + d.ph);
+      const tw = 0.30 + 0.55 * (shimmer * shimmer);
+
       let localY = (d.uy * this.viewH - t * d.sp) % this.viewH;
       if (localY < 0) localY += this.viewH;
 
-      const posX = (d.ux - 0.5) * this.viewW;
+      // Gentle organic swaying drift in ambient air currents (eliminates rigid vertical rain tracks)
+      const swayDrift = Math.sin(t * 0.45 + d.ph) * 12.0 * Math.sin(d.ph * 2.0);
+      const posX = (d.ux - 0.5) * this.viewW + swayDrift;
       const posY = bottomY + localY;
-      const factor = tw * 0.55;
+
+      // Flower protection: softly attenuate dust particles directly in front of the blooming flower head
+      const distToHead = Math.hypot(posX - headWorldX, posY - headWorldY);
+      const headClearance = distToHead < 110.0 ? Math.max(0.18, Math.pow(distToHead / 110.0, 1.6)) : 1.0;
+
+      // Calibrated subtle atmospheric stardust factor (max ~0.32 vs previous 0.55)
+      const factor = tw * 0.32 * headClearance;
 
       addPointDirect(
         posX,
@@ -328,56 +352,8 @@ export class LilyumEngine {
     }
 
     // 2. Celestial Sacred Geometry Rings ("Seed of Life" - 2660 particles)
-    const ha = smooth((t - this.T_B0 + 1.5) / 4.0) * 0.9;
-    if (ha > 0.01) {
-      const cx0 = hx;
-      const cy0 = hy - 90 * this.S;
-      const R = 300 * this.S;
-      const rot = t * 0.12;
-
-      // Main circumscribing ring (1100 particles)
-      const angRing = lilyumData.rings.ang_ring;
-      const mainColR = 255 * ha * 0.7;
-      const mainColG = 190 * ha * 0.7;
-      const mainColB = 225 * ha * 0.7;
-
-      for (let i = 0; i < angRing.length; i++) {
-        const a = angRing[i] + rot;
-        addPoint(
-          cx0 + R * Math.cos(a),
-          cy0 + R * Math.sin(a),
-          -900,
-          mainColR,
-          mainColG,
-          mainColB,
-        );
-      }
-
-      // 6 Satellite orbiting circles along the perimeter (6 x 260 particles)
-      const satColR = 255 * ha * 0.45;
-      const satColG = 170 * ha * 0.45;
-      const satColB = 215 * ha * 0.45;
-      const angC = lilyumData.rings.ang_c;
-
-      for (let k = 0; k < 6; k++) {
-        const ca = rot * 1.3 + (k * Math.PI) / 3;
-        const ox = cx0 + R * Math.cos(ca);
-        const oy = cy0 + R * Math.sin(ca);
-        const subAngles = angC[k];
-
-        for (let i = 0; i < subAngles.length; i++) {
-          const a = subAngles[i] + rot;
-          addPoint(
-            ox + R * 0.5 * Math.cos(a),
-            oy + R * 0.5 * Math.sin(a),
-            -900,
-            satColR,
-            satColG,
-            satColB,
-          );
-        }
-      }
-    }
+    // Disabled in Main Garden to eliminate distracting circular yellow/golden clutter
+    // and allow the blooming flower and atmospheric depth to remain the visual focal point.
 
     // 3. Soil Mound (5000 particles)
     const soil = lilyumData.soil;
@@ -397,13 +373,49 @@ export class LilyumEngine {
     for (let i = 0; i < stem.s.length; i++) {
       const s = stem.s[i];
       if (s <= g) {
+        // Calibrated botanical stem green: natural emerald/olive tone, non-neon
+        const rawR = stem.col[i][0];
+        const rawG = stem.col[i][1];
+        const rawB = stem.col[i][2];
+        let colR = rawR * 0.58;
+        let colG = Math.min(145, rawG * 0.62);
+        let colB = rawB * 0.42;
+
+        const stemDx = stem.dx[i];
+        let sy = this.stemY(s, undefined, motionScale);
+        const sx = s <= 0 ? this.gx : this.stemX(s, t, motionScale);
+
+        if (s < 0.08) {
+          const f = (0.08 - s) / 0.08;
+          // Contact shading: natural crevice occlusion deepens green as stem enters ground
+          const contactShade = 1.0 - 0.35 * f;
+          colR *= contactShade;
+          colG *= contactShade;
+          colB *= contactShade;
+
+          // Subtle ground color harmonization: soft ambient reflection from existing pinkish ground particles
+          const pinkTint = f * 0.20;
+          colR = lerp(colR, 82 * contactShade, pinkTint);
+          colG = lerp(colG, 58 * contactShade, pinkTint);
+          colB = lerp(colB, 76 * contactShade, pinkTint);
+
+          // Subterranean root extension: lowest points extend downward into ground bed
+          sy += f * 14.0;
+
+          // Subterranean dissolve: lowest points fade smoothly into depth beneath ground
+          const subFade = 0.45 + 0.55 * (1.0 - f * 0.7);
+          colR *= subFade;
+          colG *= subFade;
+          colB *= subFade;
+        }
+
         addPoint(
-          this.stemX(s, t) + stem.dx[i],
-          this.stemY(s),
+          sx + stemDx,
+          sy,
           -100,
-          stem.col[i][0],
-          stem.col[i][1],
-          stem.col[i][2],
+          colR,
+          colG,
+          colB,
         );
       }
     }
@@ -415,41 +427,83 @@ export class LilyumEngine {
       if (lg <= 0.01) continue;
 
       const L = lf.L * lg;
-      const { r: rArr, h: hArr } = midrib(L, 0.85, 1.1);
+      const { r: rArr, h: hArr } = midrib(L, 0.85, 1.1, 40, this.midribResult);
 
-      const bx = this.stemX(lf.s0, t);
-      const by = this.stemY(lf.s0);
-      const sway = Math.sin(t * 1.2 + lf.s0 * 5) * 0.03;
+      const bx = this.stemX(lf.s0, t, motionScale);
+      const by = this.stemY(lf.s0, t, motionScale);
+      const profile = BOTANICAL_MOTION_PROFILES.lily;
+      const leafSway =
+        motionScale *
+        0.025 *
+        organicHarmonicSway(
+          t - 0.15,
+          profile.baseFrequency * 1.35,
+          profile.phaseOffset + lf.s0 * 3.0,
+        );
 
       for (let i = 0; i < lf.u.length; i++) {
         const u = lf.u[i];
         const v = lf.v[i];
-        const { r: rr, h: hh } = interpMidrib(u, rArr, hArr);
+        interpMidrib(u, rArr, hArr, 40, this.interpResult);
+        const rr = this.interpResult.r;
+        const hh = this.interpResult.h;
 
         const wid = 15 * this.S * lf.prof[i] * lg;
-        const x = bx + lf.side * (rr + v * wid * 0.35) + sway * hh * lf.side;
+        const x = bx + lf.side * (rr + v * wid * 0.35) + leafSway * hh * lf.side;
         const y = by - hh + v * wid;
 
-        addPoint(x, y, -90, lf.col[i][0], lf.col[i][1], lf.col[i][2]);
+        // Calibrated botanical leaf green: natural emerald/olive tone, non-neon
+        const rawR = lf.col[i][0];
+        const rawG = lf.col[i][1];
+        const rawB = lf.col[i][2];
+        const colR = rawR * 0.52;
+        const colG = Math.min(150, rawG * 0.62);
+        const colB = rawB * 0.38;
+        addPoint(x, y, -90, colR, colG, colB);
       }
     }
 
     // 6. Petals Unrolling & Blooming (6 petals x 2300 particles)
     if (rev > 0.01) {
-      const psi = 0.25 + t * 0.22; // Yaw rotation
-      const tau = 0.5; // Pitch tilt angle
+      const profile = BOTANICAL_MOTION_PROFILES.lily;
+
+      // Natural organic flower head sway in breeze (no continuous 360-degree mechanical spin)
+      const basePsi = 0.25;
+      const swayYaw =
+        motionScale *
+        profile.headYawMax *
+        organicHarmonicSway(t, profile.baseFrequency, profile.phaseOffset);
+      const psi = basePsi + swayYaw;
+
+      const baseTau = 0.5;
+      const swayPitch =
+        motionScale *
+        profile.headPitchMax *
+        organicHarmonicSway(t, profile.baseFrequency * 1.25, profile.phaseOffset + 1.2);
+      const tau = baseTau + swayPitch;
+
       const cp = Math.cos(psi);
       const sp = Math.sin(psi);
       const ct = Math.cos(tau);
       const st = Math.sin(tau);
-      const sway_t = Math.sin(t * 0.8) * 0.02;
+      const sway_t =
+        motionScale *
+        0.015 *
+        organicHarmonicSway(t, profile.baseFrequency * 0.85, profile.phaseOffset);
 
       const petals = lilyumData.petals;
+      let pIdxPetal = 0;
       for (const p of petals) {
+        pIdxPetal++;
+        const petalBreathe =
+          motionScale *
+          Math.sin(t * 0.7 + pIdxPetal * 1.05) *
+          profile.petalBreathingAmp *
+          e;
         const Ls = p.L * (0.45 + 0.55 * e) * (0.35 + 0.65 * rev);
-        const a0 = lerp(p.ac, p.ao, e);
+        const a0 = lerp(p.ac, p.ao, e) + petalBreathe;
         const curl = (0.12 + 0.88 * e) * p.curl;
-        const { r: rArr, h: hArr } = midrib(Ls, a0, curl);
+        const { r: rArr, h: hArr } = midrib(Ls, a0, curl, 40, this.midribResult);
 
         for (let i = 0; i < p.pu.length; i++) {
           const pu = p.pu[i];
@@ -457,7 +511,9 @@ export class LilyumEngine {
 
           const pv = p.pv[i];
           const pr = p.prof[i];
-          const { r: rr, h: hh } = interpMidrib(pu, rArr, hArr);
+          interpMidrib(pu, rArr, hArr, 40, this.interpResult);
+          const rr = this.interpResult.r;
+          const hh = this.interpResult.h;
 
           const wid = p.Wm * (0.55 + 0.45 * e) * pr * (0.35 + 0.65 * rev);
           const ph = p.phi;
@@ -504,13 +560,17 @@ export class LilyumEngine {
             Ls,
             lerp(0.15, 0.62, e),
             0.55 * e,
+            40,
+            this.midribResult,
           );
           const ph = sdat.phi;
 
           // A. Filament particles (45 particles)
           for (let i = 0; i < sdat.jit.length; i++) {
             const u = (i + 0.5) / sdat.jit.length;
-            const { r: rr, h: hh } = interpMidrib(u, rArr, hArr);
+            interpMidrib(u, rArr, hArr, 40, this.interpResult);
+            const rr = this.interpResult.r;
+            const hh = this.interpResult.h;
 
             const X = rr * Math.cos(ph);
             const Z = rr * Math.sin(ph);
@@ -552,36 +612,16 @@ export class LilyumEngine {
       }
     }
 
-    // 8. Falling Pollen Sparks (140 particles)
-    if (e > 0.6) {
-      const fa = smooth((e - 0.6) / 0.4);
-      const sparks = lilyumData.sparks;
 
-      for (let i = 0; i < sparks.off.length; i++) {
-        const q = (t * sparks.sp[i] + sparks.off[i]) % 1.0;
-        const fx =
-          hx +
-          sparks.dr[i] * q +
-          Math.sin(q * 7 + sparks.ph[i]) * 25 * this.S;
-        const fy =
-          hy -
-          110 * this.S +
-          q * (this.gy - hy + 90 * this.S);
-        const fade = (1 - q) * fa;
 
-        const isGold = sparks.ph[i] > 3.1;
-        const rCol = (isGold ? 255 : 255) * fade;
-        const gCol = (isGold ? 190 : 150) * fade;
-        const bCol = (isGold ? 80 : 205) * fade;
-
-        addPoint(fx, fy, 300, rCol, gCol, bCol);
-      }
-    }
-
-    this.activeCount = pIdx;
-    this.geometry.setDrawRange(0, pIdx);
+    this.activeCount = this.pIdx;
+    this.geometry.setDrawRange(0, this.pIdx);
     this.geometry.attributes.position.needsUpdate = true;
     this.geometry.attributes.color.needsUpdate = true;
+  }
+
+  getHeadPosition(): { x: number; y: number; z: number } {
+    return { x: this.headWorldPos.x, y: this.headWorldPos.y, z: this.headWorldPos.z };
   }
 
   dispose() {

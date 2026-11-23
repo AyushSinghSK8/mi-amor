@@ -34,6 +34,13 @@ import {
 } from "./bouquetCompositions";
 import { SharedBouquetComposer } from "./Bouquet";
 import { FlowerType } from "./types";
+import { CurlPollenSystem } from "../visuals/CurlPollenSystem";
+import { TouchRippleController } from "../visuals/TouchRippleController";
+import {
+  VisualQualityTier,
+  estimateInitialHardwareTier,
+  isVisualEnhancementsEnabled,
+} from "../visuals/qualityConfig";
 
 
 
@@ -145,6 +152,8 @@ export function BouquetViewer() {
   const [customComposition, setCustomComposition] = useState<BouquetCompositionConfig | null>(null);
   const [webglError, setWebglError] = useState<string | null>(null);
   const [webglRetryKey, setWebglRetryKey] = useState(0);
+  // Deterministic initial state for SSR & first client hydration render
+  const [qualityTier, setQualityTier] = useState<VisualQualityTier>("high");
 
   // ── Refs ──
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -152,9 +161,32 @@ export function BouquetViewer() {
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const composerRef = useRef<SharedBouquetComposer | null>(null);
+  const pollenRef = useRef<CurlPollenSystem | null>(null);
+  const rippleControllerRef = useRef<TouchRippleController | null>(null);
+  const qualityTierRef = useRef(qualityTier);
   const contactShadowRef = useRef<THREE.Mesh | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const isAutoRotateRef = useRef(isAutoRotate);
+
+  useEffect(() => {
+    qualityTierRef.current = qualityTier;
+    pollenRef.current?.setQualityTier(qualityTier, true);
+  }, [qualityTier]);
+
+  // Hardware-tier capability detection moved to post-mount to guarantee deterministic SSR hydration
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      if (!isVisualEnhancementsEnabled()) {
+        setQualityTier("off");
+        return;
+      }
+      const detected = estimateInitialHardwareTier();
+      if (detected !== "high") {
+        setQualityTier(detected);
+      }
+    }, 0);
+    return () => clearTimeout(timer);
+  }, []);
 
   useEffect(() => {
     isAutoRotateRef.current = isAutoRotate;
@@ -602,6 +634,28 @@ export function BouquetViewer() {
     scene.add(composer.group);
     composerRef.current = composer;
 
+    // 5b. Ambient Curl Pollen Particle System & Passive Touch Ripples
+    let pollenSystem: CurlPollenSystem | null = null;
+    let rippleController: TouchRippleController | null = null;
+
+    if (isVisualEnhancementsEnabled() && qualityTierRef.current !== "off") {
+      try {
+        pollenSystem = new CurlPollenSystem({
+          initialTier: qualityTierRef.current,
+          enableAdaptiveQuality: true,
+          dpr: Math.min(window.devicePixelRatio || 1, isMobileDevice ? 1.25 : 2.0),
+        });
+        scene.add(pollenSystem.group);
+        pollenRef.current = pollenSystem;
+
+        rippleController = new TouchRippleController();
+        rippleController.attach(canvas, camera, pollenSystem);
+        rippleControllerRef.current = rippleController;
+      } catch (err) {
+        console.warn("BouquetViewer: CurlPollenSystem initialization fallback:", err);
+      }
+    }
+
     // 6. Responsive ResizeObserver
     const updateSize = (w: number, h: number) => {
       const rw = Math.round(w);
@@ -611,6 +665,7 @@ export function BouquetViewer() {
       camera.aspect = rw / rh;
       camera.updateProjectionMatrix();
       renderer.setSize(rw, rh, false);
+      pollenSystem?.updateViewport(rw, rh);
     };
 
     if (container.clientWidth > 0 && container.clientHeight > 0) {
@@ -665,6 +720,29 @@ export function BouquetViewer() {
       contactShadow.position.x = orbit.panX;
       contactShadow.position.y = -85 - orbit.panY;
       contactShadow.scale.setScalar(orbit.zoom);
+
+      // Update ambient curl noise particles
+      pollenSystem?.update(now);
+
+      // Stage 3: Drive individual flower sway & secondary motion based on active qualityTier
+      const activeTier = qualityTierRef.current;
+      if (activeTier !== "off") {
+        const swayIntensity = activeTier === "high" ? 0.85 : activeTier === "medium" ? 0.55 : 0.35;
+        const enableSecondary = activeTier === "high" || activeTier === "medium";
+        composer.update(now * 0.001, {
+          enableIndividualSway: true,
+          swayIntensity,
+          enableSecondaryMotion: enableSecondary,
+          pausedSlotIndex: null,
+        });
+      } else {
+        composer.update(now * 0.001, {
+          enableIndividualSway: false,
+          swayIntensity: 0.0,
+          enableSecondaryMotion: false,
+          pausedSlotIndex: null,
+        });
+      }
 
       if (composer.built && !isDisposed) {
         try {
@@ -860,6 +938,14 @@ export function BouquetViewer() {
       shadowMat.dispose();
       shadowTex.dispose();
 
+      rippleController?.dispose();
+      rippleControllerRef.current = null;
+      if (pollenSystem) {
+        scene.remove(pollenSystem.group);
+        pollenSystem.dispose();
+        pollenRef.current = null;
+      }
+
       try {
         renderer.dispose();
       } catch (e) {
@@ -874,6 +960,17 @@ export function BouquetViewer() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [webglRetryKey]);
+
+  // Sync individual bouquet sway reset when quality tier switched to OFF or reduced
+  useEffect(() => {
+    if (composerRef.current) {
+      if (qualityTier === "off") {
+        composerRef.current.resetIndividualSway();
+      } else if (qualityTier === "low") {
+        composerRef.current.resetSecondaryMotion();
+      }
+    }
+  }, [qualityTier]);
 
   // Dynamically update composition without destroying Three.js WebGL context
   useEffect(() => {
@@ -974,13 +1071,12 @@ export function BouquetViewer() {
       {/* ── Floating Notification Toast ── */}
       {statusMessage && (
         <div
-          className={`absolute top-16 left-1/2 -translate-x-1/2 z-40 px-4 py-2 rounded-lg text-xs font-medium shadow-xl transition-all duration-300 border ${
-            statusMessage.type === "success"
-              ? "bg-emerald-950/90 text-emerald-200 border-emerald-700"
-              : statusMessage.type === "warning"
+          className={`absolute top-16 left-1/2 -translate-x-1/2 z-40 px-4 py-2 rounded-lg text-xs font-medium shadow-xl transition-all duration-300 border ${statusMessage.type === "success"
+            ? "bg-emerald-950/90 text-emerald-200 border-emerald-700"
+            : statusMessage.type === "warning"
               ? "bg-amber-950/90 text-amber-200 border-amber-700"
               : "bg-slate-900/90 text-slate-200 border-slate-700"
-          }`}
+            }`}
         >
           {statusMessage.text}
         </div>
@@ -1074,15 +1170,52 @@ export function BouquetViewer() {
                   <button
                     key={th.id}
                     onClick={() => setTheme(th)}
-                    className={`flex items-center justify-between px-3 py-1.5 text-left transition hover:bg-slate-800 cursor-pointer ${
-                      theme.id === th.id ? "text-rose-400 font-semibold" : "text-slate-300"
-                    }`}
+                    className={`flex items-center justify-between px-3 py-1.5 text-left transition hover:bg-slate-800 cursor-pointer ${theme.id === th.id ? "text-rose-400 font-semibold" : "text-slate-300"
+                      }`}
                   >
                     <span>{th.name}</span>
                     <span
                       className="w-3 h-3 rounded-full border border-slate-600"
                       style={{ backgroundColor: th.cssBg }}
                     />
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Visual & Botanical Sway Quality Selector */}
+            <div className="relative group">
+              <button
+                className="px-2 sm:px-2.5 py-1 text-xs font-medium text-slate-300 hover:text-white bg-slate-800/80 hover:bg-slate-700/80 rounded-lg border border-slate-700 transition flex items-center gap-1 cursor-pointer"
+                title="Visual & Botanical Sway Quality"
+              >
+                <span>✨</span>
+                <span className="hidden md:inline">
+                  {qualityTier === "off" ? "Effects Off" : qualityTier.toUpperCase()}
+                </span>
+                <span className="text-[10px] text-slate-400">▾</span>
+              </button>
+              <div className="absolute right-0 top-full mt-1.5 hidden group-hover:flex flex-col w-52 py-1.5 rounded-xl bg-slate-900 border border-slate-700 shadow-2xl text-xs z-40">
+                {(["high", "medium", "low", "off"] as VisualQualityTier[]).map((tier) => (
+                  <button
+                    key={tier}
+                    onClick={() => {
+                      setQualityTier(tier);
+                      showNotification(`Quality set to ${tier.toUpperCase()}`, "info");
+                    }}
+                    className={`flex items-center justify-between px-3 py-1.5 text-left transition hover:bg-slate-800 cursor-pointer ${qualityTier === tier ? "text-amber-400 font-semibold" : "text-slate-300"
+                      }`}
+                  >
+                    <span className="capitalize font-medium">{tier}</span>
+                    <span className="text-[10px] text-slate-500">
+                      {tier === "off"
+                        ? "Sway & Pollen Off"
+                        : tier === "low"
+                          ? "Light Sway (1.8k pts)"
+                          : tier === "medium"
+                            ? "Gentle Sway (5.2k pts)"
+                            : "Full Sway (14k pts)"}
+                    </span>
                   </button>
                 ))}
               </div>
@@ -1144,11 +1277,10 @@ export function BouquetViewer() {
           {/* Auto-Rotate Turntable Button */}
           <button
             onClick={() => setIsAutoRotate((prev) => !prev)}
-            className={`flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3 py-1 text-xs font-medium rounded-lg border transition active:scale-95 cursor-pointer ${
-              isAutoRotate
-                ? "bg-rose-500/20 text-rose-300 border-rose-500/40 hover:bg-rose-500/30"
-                : "bg-slate-800/70 text-slate-300 border-slate-700 hover:bg-slate-700"
-            }`}
+            className={`flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3 py-1 text-xs font-medium rounded-lg border transition active:scale-95 cursor-pointer ${isAutoRotate
+              ? "bg-rose-500/20 text-rose-300 border-rose-500/40 hover:bg-rose-500/30"
+              : "bg-slate-800/70 text-slate-300 border-slate-700 hover:bg-slate-700"
+              }`}
             title="Toggle 360° turntable spin (Space)"
           >
             <span className={isAutoRotate ? "animate-spin text-[10px]" : "text-[10px]"}>🔄</span>

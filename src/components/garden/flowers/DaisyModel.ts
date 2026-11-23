@@ -6,10 +6,16 @@ import {
   srgbToLinear,
   midrib,
   interpMidrib,
+  MidribResult,
   getSharpDotTexture,
   getSoftGlowTexture,
+  organicHarmonicSway,
+  isReducedMotionPreferred,
+  BOTANICAL_MOTION_PROFILES,
 } from "./baseUtils";
-import { GardenBackdrop } from "./GardenBackdrop";
+import { GardenBackdrop, AddPointFn, AddPointDirectFn } from "./GardenBackdrop";
+
+const DAISY_COLOR_ACCENT = { r: 255, g: 215, b: 120 };
 
 export class DaisyModel implements FlowerModel {
   readonly group: THREE.Group;
@@ -49,11 +55,38 @@ export class DaisyModel implements FlowerModel {
     colorBias: number;
   }> = [];
   private bloomScale = 1.0;
+  private headWorldPos = { x: 0, y: -29.6, z: 0 };
+
+  // Reusable scratch buffers and objects to eliminate per-frame allocations
+  private midribResult: MidribResult = {
+    us: new Float32Array(41),
+    r: new Float32Array(41),
+    h: new Float32Array(41),
+  };
+  private interpResult = { r: 0, h: 0 };
+  private pIdx = 0;
+  private addPointBound: AddPointFn;
+  private addPointDirectBound: AddPointDirectFn;
+  private leafNodes: Array<{ s0: number; side: number; L: number; a0: number }>;
 
   constructor(options?: { isGardenScene?: boolean; bloomScale?: number }) {
     this.isGardenScene = options?.isGardenScene ?? true;
     this.bloomScale = options?.bloomScale ?? 1.0;
     this.group = new THREE.Group();
+
+    this.addPointBound = this.addPoint.bind(this);
+    this.addPointDirectBound = this.addPointDirect.bind(this);
+    this.leafNodes = this.isGardenScene
+      ? [
+        { s0: 0.18, side: -1, L: 95 * this.S, a0: 0.7 },
+        { s0: 0.34, side: 1, L: 110 * this.S, a0: 0.75 },
+        { s0: 0.50, side: -1, L: 105 * this.S, a0: 0.8 },
+        { s0: 0.65, side: 1, L: 85 * this.S, a0: 0.85 },
+      ]
+      : [
+        { s0: 0.70, side: -1, L: 75 * this.S, a0: 0.75 },
+        { s0: 0.80, side: 1, L: 65 * this.S, a0: 0.80 },
+      ];
 
     if (this.isGardenScene) {
       this.backdrop = new GardenBackdrop();
@@ -90,7 +123,7 @@ export class DaisyModel implements FlowerModel {
       map: getSoftGlowTexture(),
       vertexColors: true,
       transparent: true,
-      opacity: 0.2,
+      opacity: 0.14, // Calibrated for subtle optical bloom: preserves crisp ray petal contours
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
@@ -144,13 +177,71 @@ export class DaisyModel implements FlowerModel {
     this.centerY = centerY;
   }
 
-  private stemX(s: number, t: number): number {
-    const sway = this.isGardenScene ? 8 * this.S * Math.sin(0.9 * t) : 0;
+  private stemX(s: number, t: number, motionScale?: number): number {
+    if (!this.isGardenScene) return this.gx + 30 * this.S * Math.sin(2.2 * s);
+    const profile = BOTANICAL_MOTION_PROFILES.daisy;
+    const scale = motionScale !== undefined ? motionScale : (isReducedMotionPreferred() ? 0.0 : 1.0);
+    const phaseLag = (1.0 - s) * 0.35;
+    const sway =
+      scale *
+      profile.stemSwayMax *
+      this.S *
+      organicHarmonicSway(t - phaseLag, profile.baseFrequency, profile.phaseOffset);
     return this.gx + 30 * this.S * Math.sin(2.2 * s) + sway * (s * s);
   }
 
-  private stemY(s: number): number {
-    return this.gy - s * this.HS;
+  private stemY(s: number, t?: number, motionScale?: number): number {
+    if (!this.isGardenScene || t === undefined) return this.gy - s * this.HS;
+    const profile = BOTANICAL_MOTION_PROFILES.daisy;
+    const scale = motionScale !== undefined ? motionScale : (isReducedMotionPreferred() ? 0.0 : 1.0);
+    const sway =
+      scale *
+      profile.stemSwayMax *
+      this.S *
+      organicHarmonicSway(t, profile.baseFrequency, profile.phaseOffset) *
+      (s * s);
+    const drop = (sway * sway) / (2.0 * Math.max(1.0, this.HS));
+    return this.gy - s * this.HS + drop;
+  }
+
+  private addPoint(
+    x: number,
+    y: number,
+    z: number,
+    r: number,
+    g: number,
+    b: number,
+  ): void {
+    if (this.pIdx >= this.maxParticles) return;
+    const i3 = this.pIdx * 3;
+    this.positions[i3] = x - this.W / 2;
+    this.positions[i3 + 1] = this.H / 2 - y;
+    this.positions[i3 + 2] = z;
+
+    this.colors[i3] = srgbToLinear(r);
+    this.colors[i3 + 1] = srgbToLinear(g);
+    this.colors[i3 + 2] = srgbToLinear(b);
+    this.pIdx++;
+  }
+
+  private addPointDirect(
+    wx: number,
+    wy: number,
+    wz: number,
+    r: number,
+    g: number,
+    b: number,
+  ): void {
+    if (this.pIdx >= this.maxParticles) return;
+    const i3 = this.pIdx * 3;
+    this.positions[i3] = wx;
+    this.positions[i3 + 1] = wy;
+    this.positions[i3 + 2] = wz;
+
+    this.colors[i3] = srgbToLinear(r);
+    this.colors[i3 + 1] = srgbToLinear(g);
+    this.colors[i3 + 2] = srgbToLinear(b);
+    this.pIdx++;
   }
 
   update(timeSeconds: number) {
@@ -159,55 +250,22 @@ export class DaisyModel implements FlowerModel {
       t = 5.0 + this.manualProgress * 10.0 + (timeSeconds % 2.0);
     }
 
-    let pIdx = 0;
-
-    const addPoint = (
-      x: number,
-      y: number,
-      z: number,
-      r: number,
-      g: number,
-      b: number,
-    ) => {
-      if (pIdx >= this.maxParticles) return;
-      const i3 = pIdx * 3;
-      this.positions[i3] = x - this.W / 2;
-      this.positions[i3 + 1] = this.H / 2 - y;
-      this.positions[i3 + 2] = z;
-
-      this.colors[i3] = srgbToLinear(r);
-      this.colors[i3 + 1] = srgbToLinear(g);
-      this.colors[i3 + 2] = srgbToLinear(b);
-      pIdx++;
-    };
-
-    const addPointDirect = (
-      wx: number,
-      wy: number,
-      wz: number,
-      r: number,
-      g: number,
-      b: number,
-    ) => {
-      if (pIdx >= this.maxParticles) return;
-      const i3 = pIdx * 3;
-      this.positions[i3] = wx;
-      this.positions[i3 + 1] = wy;
-      this.positions[i3 + 2] = wz;
-
-      this.colors[i3] = srgbToLinear(r);
-      this.colors[i3 + 1] = srgbToLinear(g);
-      this.colors[i3 + 2] = srgbToLinear(b);
-      pIdx++;
-    };
+    this.pIdx = 0;
+    const addPoint = this.addPointBound;
+    const addPointDirect = this.addPointDirectBound;
 
     // Timeline phases
     const g = smooth(t / this.T_STEM);
     const e = smooth((t - this.T_B0) / (this.T_B1 - this.T_B0));
     const rev = smooth((t - this.T_STEM + 0.3) / 1.6);
 
-    const hx = this.stemX(1.0, t);
-    const hy = this.stemY(1.0);
+    const motionScale = this.isGardenScene && !isReducedMotionPreferred() ? 1.0 : 0.0;
+
+    const hx = this.stemX(1.0, t, motionScale);
+    const hy = this.stemY(1.0, undefined, motionScale);
+    this.headWorldPos.x = hx - this.W / 2;
+    this.headWorldPos.y = this.H / 2 - hy;
+    this.headWorldPos.z = 0;
 
     // 1. Garden Environment (Mound, Rings, Ambient Dust)
     if (this.isGardenScene && this.backdrop) {
@@ -220,30 +278,69 @@ export class DaisyModel implements FlowerModel {
         this.centerY,
         addPoint,
         addPointDirect,
-        { r: 255, g: 215, b: 120 }, // Warm golden Seed of Life halo
+        DAISY_COLOR_ACCENT, // Warm golden Seed of Life halo
       );
     }
 
     // 2. Stem Growth (3D cylindrical volume centered at Z = 0)
     const stemSegments = 160;
     const stemThickness = 7 * this.S;
-    const minS = this.isGardenScene ? 0 : 0.65;
-    for (let i = 0; i <= stemSegments; i++) {
+    const minSegment = this.isGardenScene ? -6 : Math.floor(stemSegments * 0.65);
+    for (let i = minSegment; i <= stemSegments; i++) {
       const s = i / stemSegments;
-      if (s < minS) continue;
       if (s > g) break;
-      const sx = this.stemX(s, t);
-      const sy = this.stemY(s);
-      const rStem = (stemThickness / 2) * (1 - s * 0.2);
+      const sx = s <= 0 ? this.gx : this.stemX(s, t, motionScale);
+      const sy = s <= 0 ? this.gy - s * this.HS : this.stemY(s, undefined, motionScale);
+
+      // Natural botanical stem thickness (no artificial bulb or flare) & subterranean depth tapering
+      const baseRadius = (stemThickness / 2) * (1 - Math.max(0, s) * 0.2);
+      let rStem: number;
+      if (s >= 0) {
+        // Natural stem cylinder: preserve exact calibrated thickness right to ground level
+        rStem = baseRadius;
+      } else {
+        // Subterranean root anchoring into deep soil (tapers down smoothly to eliminate flat cutoff)
+        const fSub = (s - (-0.0375)) / (0 - (-0.0375));
+        rStem = baseRadius * (0.7 + 0.3 * Math.sin(Math.max(0, fSub) * (Math.PI / 2)));
+      }
 
       for (let k = 0; k < 8; k++) {
         const phi = (k * Math.PI) / 4;
         const dx = rStem * Math.cos(phi);
         const dz = rStem * Math.sin(phi);
-        const colG = lerp(120, 185, s);
-        const colR = lerp(45, 95, s);
-        const colB = lerp(35, 75, s);
-        addPoint(sx + dx, sy, dz, colR, colG, colB);
+        const colG = lerp(96, 142, Math.max(0, s));
+        const colR = lerp(42, 72, Math.max(0, s));
+        const colB = lerp(32, 55, Math.max(0, s));
+
+        let finalR = colR;
+        let finalG = colG;
+        let finalB = colB;
+
+        if (s < 0.08) {
+          const f = (0.08 - s) / 0.08;
+          // Contact shading: natural crevice occlusion deepens green as stem enters ground
+          const contactShade = 1.0 - 0.35 * f;
+          finalR = colR * contactShade;
+          finalG = colG * contactShade;
+          finalB = colB * contactShade;
+
+          // Subtle ground color harmonization: soft ambient reflection from existing pinkish ground particles
+          const pinkTint = f * 0.20;
+          finalR = lerp(finalR, 82 * contactShade, pinkTint);
+          finalG = lerp(finalG, 58 * contactShade, pinkTint);
+          finalB = lerp(finalB, 76 * contactShade, pinkTint);
+        }
+
+        if (s < 0) {
+          // Subterranean dissolve: smooth fade into depth beneath the ground particles
+          const subFade = Math.max(0.0, (s - (-0.0375)) / (0 - (-0.0375)));
+          const fadeFactor = 0.4 + 0.6 * subFade;
+          finalR *= fadeFactor;
+          finalG *= fadeFactor;
+          finalB *= fadeFactor;
+        }
+
+        addPoint(sx + dx, sy, dz, finalR, finalG, finalB);
       }
     }
 
@@ -255,47 +352,45 @@ export class DaisyModel implements FlowerModel {
       for (let step = 0; step <= involucreSteps; step++) {
         const frac = step / involucreSteps;
         const s = 0.90 + frac * 0.10;
-        const sx = this.stemX(s, t);
-        const sy = this.stemY(s);
+        const sx = this.stemX(s, t, motionScale);
+        const sy = this.stemY(s, undefined, motionScale);
         const rPlate = (3.5 * this.S + frac * 18.0 * this.S) * involucreGrowth;
 
         for (let k = 0; k < 12; k++) {
           const phi = (k * Math.PI * 2) / 12;
           const px = sx + rPlate * Math.cos(phi);
           const pz = rPlate * Math.sin(phi);
-          addPoint(px, sy, pz, 55 + frac * 20, 130 + frac * 35, 45 + frac * 15);
+          addPoint(px, sy, pz, 46 + frac * 16, 105 + frac * 26, 36 + frac * 12);
         }
       }
     }
 
     // 3. Daisy Leaves (4 spatulate alternate leaves)
-    const leafNodes = this.isGardenScene
-      ? [
-          { s0: 0.18, side: -1, L: 95 * this.S, a0: 0.7 },
-          { s0: 0.34, side: 1, L: 110 * this.S, a0: 0.75 },
-          { s0: 0.50, side: -1, L: 105 * this.S, a0: 0.8 },
-          { s0: 0.65, side: 1, L: 85 * this.S, a0: 0.85 },
-        ]
-      : [
-          { s0: 0.70, side: -1, L: 75 * this.S, a0: 0.75 },
-          { s0: 0.80, side: 1, L: 65 * this.S, a0: 0.80 },
-        ];
-
-    for (const lf of leafNodes) {
+    for (const lf of this.leafNodes) {
       const lg = Math.min(1, Math.max(0, (g - lf.s0) * 2.5));
       if (lg <= 0.01) continue;
 
       const L = lf.L * lg;
-      const { r: rArr, h: hArr } = midrib(L, lf.a0, 0.9);
-      const bx = this.stemX(lf.s0, t);
-      const by = this.stemY(lf.s0);
-      const sway = Math.sin(t * 1.1 + lf.s0 * 4) * 0.03;
+      const { r: rArr, h: hArr } = midrib(L, lf.a0, 0.9, 40, this.midribResult);
+      const bx = this.stemX(lf.s0, t, motionScale);
+      const by = this.stemY(lf.s0, t, motionScale);
+      const profile = BOTANICAL_MOTION_PROFILES.daisy;
+      const leafSway =
+        motionScale *
+        0.025 *
+        organicHarmonicSway(
+          t - 0.15,
+          profile.baseFrequency * 1.35,
+          profile.phaseOffset + lf.s0 * 3.0,
+        );
 
       const uSteps = 24;
       const vSteps = 10;
       for (let iu = 0; iu <= uSteps; iu++) {
         const u = iu / uSteps;
-        const { r: rr, h: hh } = interpMidrib(u, rArr, hArr);
+        interpMidrib(u, rArr, hArr, 40, this.interpResult);
+        const rr = this.interpResult.r;
+        const hh = this.interpResult.h;
 
         // Spatulate leaf profile with subtle serrations
         const prof = Math.sin(u * Math.PI) * (1.0 + 0.15 * Math.sin(u * 22));
@@ -303,7 +398,7 @@ export class DaisyModel implements FlowerModel {
 
         for (let iv = -vSteps; iv <= vSteps; iv++) {
           const v = iv / vSteps;
-          const lx = bx + lf.side * (rr + v * maxW * 0.4) + sway * hh * lf.side;
+          const lx = bx + lf.side * (rr + v * maxW * 0.4) + leafSway * hh * lf.side;
           const ly = by - hh + v * maxW * 0.8;
           const shade = 0.6 + 0.4 * (1 - Math.abs(v));
 
@@ -311,9 +406,9 @@ export class DaisyModel implements FlowerModel {
             lx,
             ly,
             v * maxW * 0.4,
-            (45 + u * 25) * shade,
-            (115 + u * 45) * shade,
-            (40 + u * 20) * shade,
+            (38 + u * 20) * shade,
+            (98 + u * 32) * shade,
+            (34 + u * 16) * shade,
           );
         }
       }
@@ -321,14 +416,31 @@ export class DaisyModel implements FlowerModel {
 
     // 4. Daisy Flower Head (Disc + 24 Petals)
     if (rev > 0.01) {
-      // In preview mode, fixed baseline orientation; Three.js rotator handles 3D rotation smoothly
-      const psi = this.isGardenScene ? 0.2 + t * 0.2 : 0.2;
-      const tau = 0.45; // ~26 deg tilt towards camera to reveal the golden disc
+      const profile = BOTANICAL_MOTION_PROFILES.daisy;
+
+      // In garden scene: organic breeze sway instead of 360-degree turntable rotation
+      const basePsi = 0.20;
+      const swayYaw =
+        motionScale *
+        profile.headYawMax *
+        organicHarmonicSway(t, profile.baseFrequency, profile.phaseOffset);
+      const psi = basePsi + swayYaw;
+
+      const baseTau = 0.45; // ~26 deg tilt towards camera to reveal the golden disc
+      const swayPitch =
+        motionScale *
+        profile.headPitchMax *
+        organicHarmonicSway(t, profile.baseFrequency * 1.25, profile.phaseOffset + 1.2);
+      const tau = baseTau + swayPitch;
+
       const cp = Math.cos(psi);
       const sp = Math.sin(psi);
       const ct = Math.cos(tau);
       const st = Math.sin(tau);
-      const swayT = this.isGardenScene ? Math.sin(t * 0.8) * 0.02 : 0;
+      const swayT =
+        motionScale *
+        0.015 *
+        organicHarmonicSway(t, profile.baseFrequency * 0.85, profile.phaseOffset);
 
       const headScale = (0.35 + 0.65 * rev) * (0.55 + 0.45 * e) * this.bloomScale;
       const discR = 30 * this.S * headScale;
@@ -367,12 +479,18 @@ export class DaisyModel implements FlowerModel {
       const petalAngle = lerp(0.25, 1.48, e);
       const curlAmount = lerp(0.1, 0.45, e);
 
-      const { r: rArr, h: hArr } = midrib(petalL, petalAngle, curlAmount);
+      const { r: rArr, h: hArr } = midrib(petalL, petalAngle, curlAmount, 40, this.midribResult);
 
       for (let k = 0; k < numPetals; k++) {
         const phi = (k * Math.PI * 2) / numPetals;
         const cosP = Math.cos(phi);
         const sinP = Math.sin(phi);
+
+        // Subtle ray petal flutter along the perimeter
+        const rayRipple =
+          motionScale > 0
+            ? Math.sin(t * 1.1 + k * 0.45) * profile.petalBreathingAmp * 150.0 * e
+            : 0;
 
         const uCount = 20;
         const vCount = 6;
@@ -381,7 +499,9 @@ export class DaisyModel implements FlowerModel {
           const u = iu / uCount;
           if (u > rev) continue;
 
-          const { r: rr, h: hh } = interpMidrib(u, rArr, hArr);
+          interpMidrib(u, rArr, hArr, 40, this.interpResult);
+          const rr = this.interpResult.r;
+          const hh = this.interpResult.h;
 
           // Ray petal width profile: slender at base, widest at u=0.65, soft 3-notched tip
           const wProfile =
@@ -396,8 +516,8 @@ export class DaisyModel implements FlowerModel {
             const rTotal = discR * 0.95 + rr;
             const x3d = rTotal * cosP - v * wActual * sinP;
             const z3d = rTotal * sinP + v * wActual * cosP;
-            // Petal cupping & tip ripple
-            const y3d = hh + (v * v * 3.5 - Math.sin(u * 5) * 2.5) * e;
+            // Petal cupping & tip ripple + organic breeze wave
+            const y3d = hh + (v * v * 3.5 - Math.sin(u * 5) * 2.5) * e + rayRipple * u;
 
             // 3D rotation
             const xp = x3d * cp + z3d * sp;
@@ -422,16 +542,17 @@ export class DaisyModel implements FlowerModel {
         }
       }
 
-      // 4C. Luminous Pollen Sparks
-      if (this.isGardenScene && this.backdrop) {
-        this.backdrop.renderSparks(t, e, hx, hy, addPoint, true);
-      }
+
     }
 
-    this.activeCount = pIdx;
-    this.geometry.setDrawRange(0, pIdx);
+    this.activeCount = this.pIdx;
+    this.geometry.setDrawRange(0, this.pIdx);
     this.geometry.attributes.position.needsUpdate = true;
     this.geometry.attributes.color.needsUpdate = true;
+  }
+
+  getHeadPosition(): { x: number; y: number; z: number } {
+    return { x: this.headWorldPos.x, y: this.headWorldPos.y, z: this.headWorldPos.z };
   }
 
   dispose() {

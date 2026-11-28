@@ -667,6 +667,8 @@ export default function VideoCallRoom({
     [commitRemoteBouquetState],
   );
 
+  const [remoteVideoEl, setRemoteVideoEl] = useState<HTMLVideoElement | null>(null);
+
   const {
     roomName,
     inviteLink,
@@ -686,6 +688,7 @@ export default function VideoCallRoom({
     enabled: true,
     roomId,
     participantName: "You",
+    remoteVideoElement: remoteVideoEl,
     onDataReceived: handleRemoteDataReceived,
     onParticipantDisconnected: resetRemotePeerSyncState,
   });
@@ -825,7 +828,6 @@ export default function VideoCallRoom({
   const [isInfoModalOpen, setIsInfoModalOpen] = useState<boolean>(initialModalOpen);
   const [isInviteCopied, setIsInviteCopied] = useState<boolean>(false);
   const [localVideoEl, setLocalVideoEl] = useState<HTMLVideoElement | null>(null);
-  const [remoteVideoEl, setRemoteVideoEl] = useState<HTMLVideoElement | null>(null);
   const [isDebugActive, setIsDebugActive] = useState<boolean>(false);
   const [isMobilePiPSwapped, setIsMobilePiPSwapped] = useState<boolean>(false);
 
@@ -1330,15 +1332,17 @@ export default function VideoCallRoom({
         }
       }
 
-      // Throttled real-time telemetry update for measurable development HUD (~10fps)
-      const nowTs = Date.now();
-      if (nowTs - lastTelemetryUpdateRef.current >= 100) {
-        lastTelemetryUpdateRef.current = nowTs;
-        setPalmTelemetry({
-          Left: isLeftDetected ? leftPoseData : null,
-          Right: isRightDetected ? rightPoseData : null,
-        });
-        setTwoHandTelemetry(result.hands && result.hands.length >= 2 ? thStatus : null);
+      // Throttled real-time telemetry update for measurable development HUD (~10fps, skipped when hidden)
+      if (showGestureMonitorRef.current) {
+        const nowTs = Date.now();
+        if (nowTs - lastTelemetryUpdateRef.current >= 100) {
+          lastTelemetryUpdateRef.current = nowTs;
+          setPalmTelemetry({
+            Left: isLeftDetected ? leftPoseData : null,
+            Right: isRightDetected ? rightPoseData : null,
+          });
+          setTwoHandTelemetry(result.hands && result.hands.length >= 2 ? thStatus : null);
+        }
       }
 
       // If bouquet is active, suppress individual palm flowers completely

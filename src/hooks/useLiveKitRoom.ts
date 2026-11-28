@@ -18,6 +18,7 @@ export interface UseLiveKitRoomOptions {
   enabled: boolean;
   roomId: string;
   participantName?: string;
+  remoteVideoElement?: HTMLVideoElement | null;
   onDataReceived?: (payload: Uint8Array, participantIdentity: string, topic?: string) => void;
   onParticipantDisconnected?: (participantIdentity: string) => void;
 }
@@ -127,6 +128,7 @@ export function useLiveKitRoom({
   enabled,
   roomId,
   participantName = "You",
+  remoteVideoElement = null,
   onDataReceived,
   onParticipantDisconnected,
 }: UseLiveKitRoomOptions): UseLiveKitRoomReturn {
@@ -195,13 +197,60 @@ export function useLiveKitRoom({
 
   const roomRef = useRef<Room | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
+  const remoteStreamRef = useRef<MediaStream | null>(null);
   const remoteTracksRef = useRef<{
     videoTrack?: RemoteTrack;
     audioTrack?: RemoteTrack;
   }>({});
+  const remoteVideoElementRef = useRef<HTMLVideoElement | null>(remoteVideoElement);
+  const attachedRemoteVideoRef = useRef<{
+    track: RemoteTrack;
+    element: HTMLVideoElement;
+  } | null>(null);
   const lastRealRemoteIdRef = useRef<string | null>(null);
   const isConnectingRef = useRef<boolean>(false);
   const audioElementRef = useRef<HTMLAudioElement | null>(null);
+
+  const syncRemoteVideoAttachment = useCallback(
+    (track: RemoteTrack | undefined, element: HTMLVideoElement | null) => {
+      const prev = attachedRemoteVideoRef.current;
+
+      if (!track || !element) {
+        if (prev) {
+          try {
+            prev.track.detach(prev.element);
+          } catch {
+            // Ignore detach error on unmounted/ended tracks
+          }
+          attachedRemoteVideoRef.current = null;
+        }
+        return;
+      }
+
+      if (prev && prev.track === track && prev.element === element) {
+        return;
+      }
+
+      // Attach the new element before detaching the old one during layout/PiP swaps
+      // so adaptiveStream never briefly sees 0 attached elements and pauses the SFU track.
+      track.attach(element);
+      attachedRemoteVideoRef.current = { track, element };
+
+      if (prev && (prev.track !== track || prev.element !== element)) {
+        try {
+          prev.track.detach(prev.element);
+        } catch {
+          // Ignore detach error on previous element/track
+        }
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    remoteVideoElementRef.current = remoteVideoElement ?? null;
+    syncRemoteVideoAttachment(remoteTracksRef.current.videoTrack, remoteVideoElement ?? null);
+  }, [remoteVideoElement, syncRemoteVideoAttachment]);
 
   // Compute absolute shareable invitation link
   const inviteLink =
@@ -252,33 +301,55 @@ export function useLiveKitRoom({
     }
   }, []);
 
-  // Helper to construct remote MediaStream from subscribed tracks
+  // Helper to construct remote video-only MediaStream from subscribed video track
+  // (remote audio plays through dedicated audioElementRef to avoid duplicate playback & autoplay blocks)
   const updateRemoteStream = useCallback((participant: RemoteParticipant) => {
-    const tracks: MediaStreamTrack[] = [];
-    if (remoteTracksRef.current.videoTrack?.mediaStreamTrack) {
-      tracks.push(remoteTracksRef.current.videoTrack.mediaStreamTrack);
-    }
-    if (remoteTracksRef.current.audioTrack?.mediaStreamTrack) {
-      tracks.push(remoteTracksRef.current.audioTrack.mediaStreamTrack);
+    const videoMediaTrack = remoteTracksRef.current.videoTrack?.mediaStreamTrack ?? null;
+    let stream: MediaStream | null = null;
+
+    if (videoMediaTrack) {
+      const elStream = remoteVideoElementRef.current?.srcObject;
+      if (
+        elStream instanceof MediaStream &&
+        elStream.getVideoTracks().includes(videoMediaTrack) &&
+        elStream.getAudioTracks().length === 0
+      ) {
+        stream = elStream;
+      } else if (
+        remoteStreamRef.current &&
+        remoteStreamRef.current.getVideoTracks().includes(videoMediaTrack) &&
+        remoteStreamRef.current.getAudioTracks().length === 0
+      ) {
+        stream = remoteStreamRef.current;
+      } else {
+        stream = new MediaStream([videoMediaTrack]);
+      }
     }
 
-    const stream = tracks.length > 0 ? new MediaStream(tracks) : null;
-    const hasActiveVideo = Boolean(remoteTracksRef.current.videoTrack && !remoteTracksRef.current.videoTrack.isMuted);
-    const hasActiveAudio = Boolean(remoteTracksRef.current.audioTrack && !remoteTracksRef.current.audioTrack.isMuted);
+    remoteStreamRef.current = stream;
+
+    const hasActiveVideo = Boolean(
+      remoteTracksRef.current.videoTrack && !remoteTracksRef.current.videoTrack.isMuted,
+    );
+    const hasActiveAudio = Boolean(
+      remoteTracksRef.current.audioTrack && !remoteTracksRef.current.audioTrack.isMuted,
+    );
 
     if (participant.identity && participant.identity !== DEFAULT_REMOTE_PARTICIPANT_ID) {
       lastRealRemoteIdRef.current = participant.identity;
     }
 
-    setRemoteParticipant({
-      id: participant.identity,
-      name: participant.name || "Partner",
-      isLocal: false,
-      stream,
-      hasAudio: hasActiveAudio,
-      hasVideo: hasActiveVideo,
-      connectionStatus: "connected",
-    });
+    setRemoteParticipant((prev) =>
+      withParticipantPatch(prev, {
+        id: participant.identity,
+        name: participant.name || "Partner",
+        isLocal: false,
+        stream,
+        hasAudio: hasActiveAudio,
+        hasVideo: hasActiveVideo,
+        connectionStatus: "connected",
+      }),
+    );
   }, []);
 
   // Connect to LiveKit Room
@@ -378,7 +449,16 @@ export function useLiveKitRoom({
 
       // Remote Participant Disconnected
       room.on(RoomEvent.ParticipantDisconnected, (participant: RemoteParticipant) => {
+        syncRemoteVideoAttachment(undefined, remoteVideoElementRef.current);
+        if (remoteTracksRef.current.audioTrack && audioElementRef.current) {
+          try {
+            remoteTracksRef.current.audioTrack.detach(audioElementRef.current);
+          } catch {
+            // Ignore detach error on ended audio track
+          }
+        }
         remoteTracksRef.current = {};
+        remoteStreamRef.current = null;
         const departedArgId = participant?.identity;
         const cachedRealId = lastRealRemoteIdRef.current;
         const resolvedDepartedId =
@@ -420,6 +500,8 @@ export function useLiveKitRoom({
         (track: RemoteTrack, _publication: RemoteTrackPublication, participant: RemoteParticipant) => {
           if (track.kind === Track.Kind.Video) {
             remoteTracksRef.current.videoTrack = track;
+            // Attach to the live video element so adaptiveStream observes visibility & size
+            syncRemoteVideoAttachment(track, remoteVideoElementRef.current);
           } else if (track.kind === Track.Kind.Audio) {
             remoteTracksRef.current.audioTrack = track;
             // Attach to dedicated audio element for reliable mobile playback
@@ -439,7 +521,15 @@ export function useLiveKitRoom({
         (track: RemoteTrack, _publication: RemoteTrackPublication, participant: RemoteParticipant) => {
           if (track.kind === Track.Kind.Video) {
             remoteTracksRef.current.videoTrack = undefined;
+            syncRemoteVideoAttachment(undefined, remoteVideoElementRef.current);
           } else if (track.kind === Track.Kind.Audio) {
+            if (audioElementRef.current) {
+              try {
+                track.detach(audioElementRef.current);
+              } catch {
+                // Ignore detach error on ended audio track
+              }
+            }
             remoteTracksRef.current.audioTrack = undefined;
           }
           updateRemoteStream(participant);
@@ -499,12 +589,35 @@ export function useLiveKitRoom({
         if (existingRemote.identity && existingRemote.identity !== DEFAULT_REMOTE_PARTICIPANT_ID) {
           lastRealRemoteIdRef.current = existingRemote.identity;
         }
-        setRemoteParticipant((prev) => ({
-          ...prev,
-          id: existingRemote.identity,
-          name: existingRemote.name || "Partner",
-          connectionStatus: "connected",
-        }));
+        const existingVideoTrack = Array.from(existingRemote.videoTrackPublications.values()).find(
+          (pub) => pub.track,
+        )?.track;
+        const existingAudioTrack = Array.from(existingRemote.audioTrackPublications.values()).find(
+          (pub) => pub.track,
+        )?.track;
+        if (existingVideoTrack) {
+          remoteTracksRef.current.videoTrack = existingVideoTrack;
+          syncRemoteVideoAttachment(existingVideoTrack, remoteVideoElementRef.current);
+        }
+        if (existingAudioTrack) {
+          remoteTracksRef.current.audioTrack = existingAudioTrack;
+          if (!audioElementRef.current) {
+            audioElementRef.current = new Audio();
+            audioElementRef.current.autoplay = true;
+          }
+          existingAudioTrack.attach(audioElementRef.current);
+        }
+        if (existingVideoTrack || existingAudioTrack) {
+          updateRemoteStream(existingRemote);
+        } else {
+          setRemoteParticipant((prev) =>
+            withParticipantPatch(prev, {
+              id: existingRemote.identity,
+              name: existingRemote.name || "Partner",
+              connectionStatus: "connected",
+            }),
+          );
+        }
       } else {
         lastRealRemoteIdRef.current = null;
         setRemoteParticipant({
@@ -524,10 +637,28 @@ export function useLiveKitRoom({
     } finally {
       isConnectingRef.current = false;
     }
-  }, [enabled, roomId, participantName, updateLocalStreamFromRoom, updateRemoteStream, getOrCreateFallbackLocalId]);
+  }, [
+    enabled,
+    roomId,
+    participantName,
+    updateLocalStreamFromRoom,
+    updateRemoteStream,
+    syncRemoteVideoAttachment,
+    getOrCreateFallbackLocalId,
+  ]);
 
   // Clean disconnect
   const disconnect = useCallback(() => {
+    syncRemoteVideoAttachment(undefined, remoteVideoElementRef.current);
+
+    if (remoteTracksRef.current.audioTrack && audioElementRef.current) {
+      try {
+        remoteTracksRef.current.audioTrack.detach(audioElementRef.current);
+      } catch {
+        // Ignore detach error on disconnect
+      }
+    }
+
     const activeRoom = roomRef.current;
     const cachedRealId = lastRealRemoteIdRef.current;
     if (activeRoom) {
@@ -556,6 +687,7 @@ export function useLiveKitRoom({
     }
 
     remoteTracksRef.current = {};
+    remoteStreamRef.current = null;
     setConnectionStatus("idle");
     setLocalParticipant((prev) =>
       withParticipantPatch(prev, { stream: null, connectionStatus: "waiting" }),
@@ -563,7 +695,7 @@ export function useLiveKitRoom({
     setRemoteParticipant(
       (prev) => resolveRemoteParticipantOnDisconnect(prev, undefined, cachedRealId).nextState,
     );
-  }, []);
+  }, [syncRemoteVideoAttachment]);
 
   // Connect on mount when enabled
   useEffect(() => {

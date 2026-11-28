@@ -287,7 +287,7 @@ function VideoParticipantPanelComponent({
         ref={videoRef}
         autoPlay
         playsInline
-        muted={participant.isLocal}
+        muted
         style={
           forceVideoFront
             ? { position: "relative", zIndex: 9999, pointerEvents: "none" }

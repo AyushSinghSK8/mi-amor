@@ -49,6 +49,16 @@ import VideoParticipantPanel from "./VideoParticipantPanel";
 import CallControls from "./CallControls";
 import ArchitectureModal from "./ArchitectureModal";
 import HandTrackingIndicator from "./HandTrackingIndicator";
+import FlyingKissOverlay, { ActiveKiss } from "./FlyingKissOverlay";
+import { CallLayout } from "./types";
+import {
+  FlyingKissManager,
+  KISS_SYNC_TOPIC,
+  encodeFlyingKissMessage,
+  decodeFlyingKissMessage,
+  projectMouthOriginToArena,
+} from "@/lib/call/kissSyncTypes";
+import { FaceTrackingResult, MouthOrigin, PoutDetectionState } from "@/lib/faceTracking/types";
 
 const FLOWER_ORDER: FlowerType[] = ["lily", "rose", "daisy", "tulip"];
 
@@ -187,12 +197,35 @@ export default function VideoCallRoom({
 
   const handleTriggerActionRef = useRef<
     (
-      type: "summon" | "cycle" | "offer",
+      type: "summon" | "cycle" | "offer" | "kiss",
       message: string,
       flower: FlowerType,
       hand?: "Left" | "Right",
     ) => void
   >(() => { });
+
+  // ── Flying-Kiss Interaction State & Manager ──
+  const [activeKisses, setActiveKisses] = useState<ActiveKiss[]>([]);
+  const [kissManagerInstance] = useState(() => new FlyingKissManager(1500));
+  const kissManagerRef = useRef<FlyingKissManager>(kissManagerInstance);
+  const activeRemotePeerIdRef = useRef<string | null>(null);
+  const [isKissCooldown, setIsKissCooldown] = useState<boolean>(false);
+  const kissCooldownTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [poutTelemetry, setPoutTelemetry] = useState<PoutDetectionState | null>(null);
+  const lastPoutTelemetryUpdateRef = useRef<number>(0);
+  const lastPoutTelemetryPhaseRef = useRef<string | null>(null);
+
+  // Refs synced cleanly for zero-re-subscription trajectory projection & event callbacks
+  const arenaRef = useRef<HTMLElement | null>(null);
+  const localVideoElRef = useRef<HTMLVideoElement | null>(null);
+  const remoteVideoElRef = useRef<HTMLVideoElement | null>(null);
+  const layoutRef = useRef<CallLayout>("desktop");
+  const isMobilePiPSwappedRef = useRef<boolean>(false);
+  const isDebugActiveRef = useRef<boolean>(false);
+
+  const handleKissComplete = useCallback((id: string) => {
+    setActiveKisses((prev) => prev.filter((k) => k.id !== id));
+  }, []);
 
   // ── Independent Participant-Owned Bouquet Synchronization ──
   const [bouquetManagerInstance] = useState(() => new SharedBouquetManager("local-user", "You"));
@@ -346,7 +379,62 @@ export default function VideoCallRoom({
   }, [sendBouquetSync, commitLocalBouquetState]);
 
   const handleRemoteDataReceived = useCallback(
-    (payload: Uint8Array, senderIdentity?: string) => {
+    (payload: Uint8Array, senderIdentity?: string, topic?: string) => {
+      // 0. Check for Flying-Kiss Interaction Message (fast topic check or fallback decode)
+      if (topic === KISS_SYNC_TOPIC || !topic) {
+        const kissMsg = decodeFlyingKissMessage(payload);
+        if (kissMsg) {
+          // Ignore self-echoed packets (local animation is already spawned immediately on trigger)
+          const myId = localParticipantIdRef.current;
+          const isSelfEcho =
+            Boolean(myId && myId !== "local-user") &&
+            (kissMsg.senderId === myId || (Boolean(senderIdentity) && senderIdentity === myId));
+          if (isSelfEcho) return;
+
+          const shouldDisplay = kissManagerRef.current.processIncomingKiss(
+            kissMsg,
+            senderIdentity || kissMsg.senderId,
+          );
+          if (shouldDisplay) {
+            const arenaEl = arenaRef.current;
+            const lVid = localVideoElRef.current;
+            const rVid = remoteVideoElRef.current;
+            const { originArena, targetArena } = projectMouthOriginToArena(kissMsg.origin, {
+              sender: "remote",
+              layout: layoutRef.current,
+              isMirrored: false,
+              isMobilePiPSwapped: isMobilePiPSwappedRef.current,
+              videoSize:
+                rVid && rVid.videoWidth > 0 && rVid.videoHeight > 0
+                  ? { width: rVid.videoWidth, height: rVid.videoHeight }
+                  : null,
+              sourcePanelRect: rVid?.parentElement?.getBoundingClientRect() ?? null,
+              targetPanelRect: lVid?.parentElement?.getBoundingClientRect() ?? null,
+              arenaRect: arenaEl?.getBoundingClientRect() ?? null,
+            });
+            const kissId = `kiss_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+            setActiveKisses((prev) => [
+              ...prev,
+              {
+                id: kissId,
+                sender: "remote",
+                senderName: kissMsg.senderName || "Partner",
+                startTime: Date.now(),
+                direction: "remote-to-local",
+                originArena,
+                targetArena,
+              },
+            ]);
+            handleTriggerActionRef.current(
+              "kiss",
+              `${kissMsg.senderName || "Partner"} sent a Flying Kiss 💋✨`,
+              "rose",
+            );
+          }
+          return;
+        }
+      }
+
       // 1. Check for Independent Participant Bouquet Synchronization Message
       const bouquetMsg = decodeBouquetSyncMessage(payload);
       if (bouquetMsg) {
@@ -567,9 +655,13 @@ export default function VideoCallRoom({
   const resetRemotePeerSyncState = useCallback(
     (peerId: string | null | undefined) => {
       if (!peerId || peerId === DEFAULT_REMOTE_PARTICIPANT_ID) return;
+      kissManagerRef.current.resetPeer(peerId);
       const changed = bouquetManagerRef.current.handleRemoteDisconnect(peerId);
       if (changed || remoteBouquetStateRef.current) {
         commitRemoteBouquetState(null);
+      }
+      if (activeRemotePeerIdRef.current === peerId) {
+        activeRemotePeerIdRef.current = null;
       }
     },
     [commitRemoteBouquetState],
@@ -622,6 +714,19 @@ export default function VideoCallRoom({
   // Recover or reset remote flowers & bouquet on connection state change
   useEffect(() => {
     if (remoteParticipant.connectionStatus === "connected") {
+      if (
+        remoteParticipant.id &&
+        remoteParticipant.id !== DEFAULT_REMOTE_PARTICIPANT_ID
+      ) {
+        if (
+          activeRemotePeerIdRef.current &&
+          activeRemotePeerIdRef.current !== remoteParticipant.id
+        ) {
+          resetRemotePeerSyncState(activeRemotePeerIdRef.current);
+        }
+        activeRemotePeerIdRef.current = remoteParticipant.id;
+      }
+
       const sendInitialState = () => {
         sendFlowerSync(
           {
@@ -694,10 +799,16 @@ export default function VideoCallRoom({
       });
       remoteLastSeqRef.current = {};
       if (remoteParticipant.id && remoteParticipant.id !== DEFAULT_REMOTE_PARTICIPANT_ID) {
+        kissManagerRef.current.resetPeer(remoteParticipant.id);
         const changed = bouquetManagerRef.current.handleRemoteDisconnect(remoteParticipant.id);
         if (changed || remoteBouquetStateRef.current) {
           commitRemoteBouquetState(null);
         }
+        if (activeRemotePeerIdRef.current === remoteParticipant.id) {
+          activeRemotePeerIdRef.current = null;
+        }
+      } else if (activeRemotePeerIdRef.current) {
+        resetRemotePeerSyncState(activeRemotePeerIdRef.current);
       }
     }
   }, [
@@ -707,14 +818,36 @@ export default function VideoCallRoom({
     sendBouquetSync,
     sendFlowerSync,
     commitRemoteBouquetState,
+    resetRemotePeerSyncState,
   ]);
 
   const { layout, toggleLayout, isAutoDetected } = useCallLayout();
   const [isInfoModalOpen, setIsInfoModalOpen] = useState<boolean>(initialModalOpen);
   const [isInviteCopied, setIsInviteCopied] = useState<boolean>(false);
   const [localVideoEl, setLocalVideoEl] = useState<HTMLVideoElement | null>(null);
+  const [remoteVideoEl, setRemoteVideoEl] = useState<HTMLVideoElement | null>(null);
   const [isDebugActive, setIsDebugActive] = useState<boolean>(false);
   const [isMobilePiPSwapped, setIsMobilePiPSwapped] = useState<boolean>(false);
+
+  useEffect(() => {
+    localVideoElRef.current = localVideoEl;
+  }, [localVideoEl]);
+
+  useEffect(() => {
+    remoteVideoElRef.current = remoteVideoEl;
+  }, [remoteVideoEl]);
+
+  useEffect(() => {
+    layoutRef.current = layout;
+  }, [layout]);
+
+  useEffect(() => {
+    isMobilePiPSwappedRef.current = isMobilePiPSwapped;
+  }, [isMobilePiPSwapped]);
+
+  useEffect(() => {
+    isDebugActiveRef.current = isDebugActive;
+  }, [isDebugActive]);
 
   // ── User-Controlled Gesture Monitor Panel Visibility ──
   // Default: OFF on mobile (< 768px or portrait), ON on desktop (>= 768px)
@@ -722,6 +855,10 @@ export default function VideoCallRoom({
   const [userGestureMonitorOverride, setUserGestureMonitorOverride] = useState<boolean | null>(null);
   const showGestureMonitor =
     userGestureMonitorOverride !== null ? userGestureMonitorOverride : layout === "desktop";
+  const showGestureMonitorRef = useRef<boolean>(false);
+  useEffect(() => {
+    showGestureMonitorRef.current = showGestureMonitor;
+  }, [showGestureMonitor]);
 
   const toggleGestureMonitor = useCallback(() => {
     setUserGestureMonitorOverride((prev) => {
@@ -754,7 +891,7 @@ export default function VideoCallRoom({
 
   const [isOfferingDetected, setIsOfferingDetected] = useState<boolean>(false);
   const [lastAction, setLastAction] = useState<{
-    type: "summon" | "cycle" | "offer";
+    type: "summon" | "cycle" | "offer" | "kiss";
     message: string;
     flower: FlowerType;
     hand?: "Left" | "Right";
@@ -781,7 +918,7 @@ export default function VideoCallRoom({
 
   const handleTriggerAction = useCallback(
     (
-      type: "summon" | "cycle" | "offer",
+      type: "summon" | "cycle" | "offer" | "kiss",
       message: string,
       flower: FlowerType,
       hand?: "Left" | "Right"
@@ -797,6 +934,119 @@ export default function VideoCallRoom({
   useEffect(() => {
     handleTriggerActionRef.current = handleTriggerAction;
   }, [handleTriggerAction]);
+
+  const handleSendFlyingKiss = useCallback(
+    (mouthOrigin?: MouthOrigin) => {
+      const senderId = localParticipantIdRef.current || localParticipant.id || "local-user";
+      const senderName = localParticipant.name || "You";
+      const msg = kissManagerRef.current.createKissMessage(senderId, senderName, mouthOrigin);
+      if (!msg) return;
+
+      setIsKissCooldown(true);
+      if (kissCooldownTimerRef.current) clearTimeout(kissCooldownTimerRef.current);
+      kissCooldownTimerRef.current = setTimeout(() => {
+        setIsKissCooldown(false);
+      }, 1500);
+
+      const arenaEl = arenaRef.current;
+      const lVid = localVideoElRef.current;
+      const rVid = remoteVideoElRef.current;
+      const { originArena, targetArena } = projectMouthOriginToArena(mouthOrigin, {
+        sender: "local",
+        layout: layoutRef.current,
+        isMirrored: true,
+        isMobilePiPSwapped: isMobilePiPSwappedRef.current,
+        videoSize:
+          lVid && lVid.videoWidth > 0 && lVid.videoHeight > 0
+            ? { width: lVid.videoWidth, height: lVid.videoHeight }
+            : null,
+        sourcePanelRect: lVid?.parentElement?.getBoundingClientRect() ?? null,
+        targetPanelRect: rVid?.parentElement?.getBoundingClientRect() ?? null,
+        arenaRect: arenaEl?.getBoundingClientRect() ?? null,
+      });
+
+      const kissId = `kiss_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+      setActiveKisses((prev) => [
+        ...prev,
+        {
+          id: kissId,
+          sender: "local",
+          senderName,
+          startTime: Date.now(),
+          direction: "local-to-remote",
+          originArena,
+          targetArena,
+        },
+      ]);
+
+      recordDevDataPublishOutcome("kiss", "attempt");
+      void publishDataRef
+        .current(encodeFlyingKissMessage(msg), {
+          reliable: true,
+          topic: KISS_SYNC_TOPIC,
+        })
+        .then((outcome) => {
+          recordDevDataPublishOutcome("kiss", outcome);
+        });
+
+      handleTriggerAction("kiss", "Sent a Flying Kiss 💋✨", "rose");
+    },
+    [handleTriggerAction, localParticipant.id, localParticipant.name],
+  );
+
+  // Local camera pout-to-kiss callback invoked by unified tracking loop
+  const handleFaceTrackingResults = useCallback(
+    (result: FaceTrackingResult) => {
+      if (result.poutState.justTriggered) {
+        handleSendFlyingKiss(result.poutState.mouthCenter ?? undefined);
+      }
+
+      if (showGestureMonitorRef.current) {
+        const now = performance.now();
+        const phaseChanged = result.poutState.phase !== lastPoutTelemetryPhaseRef.current;
+        if (
+          result.poutState.justTriggered ||
+          phaseChanged ||
+          now - lastPoutTelemetryUpdateRef.current >= 120
+        ) {
+          lastPoutTelemetryUpdateRef.current = now;
+          lastPoutTelemetryPhaseRef.current = result.poutState.phase;
+          setPoutTelemetry(result.poutState);
+        }
+      }
+    },
+    [handleSendFlyingKiss],
+  );
+
+  // Temporary development/debug keyboard fallback only (no visible primary kiss button)
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const isDevFallbackAllowed =
+        process.env.NODE_ENV !== "production" || isDebugActiveRef.current;
+      if (
+        isDevFallbackAllowed &&
+        (e.key === "k" || e.key === "K") &&
+        !e.repeat &&
+        !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)
+      ) {
+        handleSendFlyingKiss();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [handleSendFlyingKiss]);
+
+  useEffect(() => {
+    const kissManager = kissManagerRef.current;
+    return () => {
+      if (kissCooldownTimerRef.current) {
+        clearTimeout(kissCooldownTimerRef.current);
+        kissCooldownTimerRef.current = null;
+      }
+      activeRemotePeerIdRef.current = null;
+      kissManager.reset();
+    };
+  }, [roomId]);
 
   const cycleHandFlower = useCallback(
     (side: "Left" | "Right") => {
@@ -1271,7 +1521,7 @@ export default function VideoCallRoom({
     [cycleHandFlower, handleTriggerAction, localParticipant.id, performOffering, sendBouquetSync, sendFlowerSync, commitLocalBouquetState],
   );
 
-  // MediaPipe Hand Tracking (Active ONLY within Video Call Room)
+  // MediaPipe Hand + Coordinated Face Tracking (Single Shared Camera Loop in Video Call Room)
   const {
     status: trackingStatus,
     errorMessage: trackingError,
@@ -1280,10 +1530,13 @@ export default function VideoCallRoom({
     latestResultRef,
     isGpuAccelerated,
     activeGesture,
+    faceStatus,
   } = useHandTracking({
     videoElement: localVideoEl,
     enabled: isWebcamLive,
     onResults: handleTrackingResults,
+    enableFaceTracking: true,
+    onFaceResults: handleFaceTrackingResults,
   });
   const handleShareInvite = useCallback(async () => {
     if (!inviteLink) return;
@@ -1660,8 +1913,8 @@ export default function VideoCallRoom({
         );
       })()}
 
-      {/* ── Real-Time Palm Pose Validation Telemetry HUD (Measurable Diagnostics) ── */}
-      {showGestureMonitor && (palmTelemetry.Left || palmTelemetry.Right || twoHandTelemetry) && (
+      {/* ── Real-Time Palm Pose & Pout Validation Telemetry HUD (Measurable Diagnostics) ── */}
+      {showGestureMonitor && (palmTelemetry.Left || palmTelemetry.Right || twoHandTelemetry || poutTelemetry) && (
         <div className="z-30 mb-1 flex items-center justify-center shrink-0 w-full max-w-4xl px-2 animate-fade-in">
           <div className="relative flex w-full flex-col sm:flex-row items-center justify-around gap-2 sm:gap-4 rounded-xl border border-[rgba(253,203,110,0.25)] bg-[rgba(10,6,18,0.85)] px-3 py-1.5 text-[10px] font-mono text-[var(--text-secondary)] shadow-lg backdrop-blur-md select-none transition-all">
             {/* Quick close button in HUD corner */}
@@ -1777,12 +2030,50 @@ export default function VideoCallRoom({
                 </div>
               </div>
             )}
+
+            {/* ── Camera Pout-to-Kiss Diagnostics ── */}
+            {poutTelemetry && (
+              <div className="flex flex-col gap-0.5 border-t sm:border-t-0 sm:border-l border-[rgba(253,203,110,0.2)] pt-1.5 sm:pt-0 sm:pl-3 min-w-0 max-w-xs">
+                <div className="flex items-center gap-1.5">
+                  <span className="font-bold uppercase tracking-wider text-[var(--accent-rose)]">Kiss:</span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[9px] font-bold tracking-wider ${
+                      poutTelemetry.phase === "TRIGGERED" || isKissCooldown
+                        ? "bg-pink-500/30 text-pink-200 border border-pink-400/60"
+                        : poutTelemetry.phase === "CANDIDATE"
+                          ? "bg-emerald-500/25 text-emerald-300 border border-emerald-500/50"
+                          : "bg-white/10 text-stone-300 border border-white/15"
+                    }`}
+                  >
+                    {isKissCooldown ? "SENT" : poutTelemetry.phase}
+                  </span>
+                  <span className="text-[9px] text-[var(--text-muted)]">
+                    ({Math.round(poutTelemetry.holdProgress * 100)}% | {faceStatus})
+                  </span>
+                </div>
+                <div className="text-[9px] text-[var(--text-muted)] truncate">
+                  wRatio: {poutTelemetry.metrics ? poutTelemetry.metrics.widthContractionRatio.toFixed(2) : "--"} | asp:{" "}
+                  {poutTelemetry.metrics ? poutTelemetry.metrics.aspectGainRatio.toFixed(2) : "--"} | conf:{" "}
+                  {poutTelemetry.metrics ? `${Math.round(poutTelemetry.metrics.poutConfidence * 100)}%` : "--"}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
 
       {/* ── Main Video Call Arena ─────────────────────────────────────── */}
-      <main className="relative flex-1 w-full max-w-6xl flex items-center justify-center min-h-0 min-w-0 py-1 sm:py-2 overflow-hidden box-border">
+      <main
+        ref={arenaRef}
+        className="relative flex-1 w-full max-w-6xl flex items-center justify-center min-h-0 min-w-0 py-1 sm:py-2 overflow-hidden box-border"
+      >
+        {/* ── Flying-Kiss Affection Animation Layer ───────────────────── */}
+        <FlyingKissOverlay
+          kisses={activeKisses}
+          onKissComplete={handleKissComplete}
+          layout={layout}
+        />
+
         {layout === "desktop" ? (
           /* ── Laptop/Desktop — Layout A: Side-by-Side Equal Importance ─── */
           <div className="grid h-full w-full max-w-full grid-cols-2 gap-2 sm:gap-4 lg:gap-6 items-center justify-center min-w-0 overflow-hidden">
@@ -1805,6 +2096,7 @@ export default function VideoCallRoom({
               participant={remoteParticipant}
               className={`h-full w-full max-w-full min-h-[140px] ${showGestureMonitor ? "max-h-[72vh]" : "max-h-[82vh]"
                 } md:aspect-auto`}
+              onVideoRef={setRemoteVideoEl}
               onCopyInvite={handleShareInvite}
               isInviteCopied={isInviteCopied}
               handFlowerState={remoteHandSelections}
@@ -1823,7 +2115,7 @@ export default function VideoCallRoom({
               className="h-full w-full max-w-full"
               onCopyInvite={isMobilePiPSwapped ? undefined : handleShareInvite}
               isInviteCopied={isMobilePiPSwapped ? undefined : isInviteCopied}
-              onVideoRef={isMobilePiPSwapped ? setLocalVideoEl : undefined}
+              onVideoRef={isMobilePiPSwapped ? setLocalVideoEl : setRemoteVideoEl}
               latestTrackingResultRef={isMobilePiPSwapped ? latestResultRef : undefined}
               isDebugActive={isMobilePiPSwapped ? isDebugActive : undefined}
               handFlowerState={isMobilePiPSwapped ? handSelections : remoteHandSelections}
@@ -1843,7 +2135,7 @@ export default function VideoCallRoom({
                 participant={isMobilePiPSwapped ? remoteParticipant : localParticipant}
                 className="h-full w-full"
                 isFloating={true}
-                onVideoRef={!isMobilePiPSwapped ? setLocalVideoEl : undefined}
+                onVideoRef={!isMobilePiPSwapped ? setLocalVideoEl : setRemoteVideoEl}
                 latestTrackingResultRef={!isMobilePiPSwapped ? latestResultRef : undefined}
                 isDebugActive={!isMobilePiPSwapped ? isDebugActive : undefined}
                 handFlowerState={!isMobilePiPSwapped ? handSelections : remoteHandSelections}

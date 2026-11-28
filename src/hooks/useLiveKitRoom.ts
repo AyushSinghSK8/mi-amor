@@ -12,11 +12,85 @@ import {
 } from "livekit-client";
 import { ParticipantInfo, CallConnectionStatus } from "@/components/call/types";
 
+export const DEFAULT_REMOTE_PARTICIPANT_ID = "remote-partner";
+
 export interface UseLiveKitRoomOptions {
   enabled: boolean;
   roomId: string;
   participantName?: string;
   onDataReceived?: (payload: Uint8Array, participantIdentity: string, topic?: string) => void;
+  onParticipantDisconnected?: (participantIdentity: string) => void;
+}
+
+/**
+ * Resolves the state update for `remoteParticipant` when LiveKit fires ParticipantDisconnected,
+ * preserving the real departed participant identity until the next peer connects or room resets
+ * so downstream sync/kiss managers never reset the placeholder `"remote-partner"`.
+ */
+export function resolveRemoteParticipantOnDisconnect(
+  prev: ParticipantInfo,
+  departedParticipantIdentity?: string | null,
+  lastKnownRealRemoteId?: string | null,
+): { nextState: ParticipantInfo; departedIdentity: string | null } {
+  const realDepartedId =
+    (departedParticipantIdentity && departedParticipantIdentity !== DEFAULT_REMOTE_PARTICIPANT_ID
+      ? departedParticipantIdentity
+      : null) ||
+    (lastKnownRealRemoteId && lastKnownRealRemoteId !== DEFAULT_REMOTE_PARTICIPANT_ID
+      ? lastKnownRealRemoteId
+      : null) ||
+    (prev.id && prev.id !== DEFAULT_REMOTE_PARTICIPANT_ID ? prev.id : null);
+
+  return {
+    departedIdentity: realDepartedId,
+    nextState: {
+      id: realDepartedId ?? DEFAULT_REMOTE_PARTICIPANT_ID,
+      name: "Partner",
+      isLocal: false,
+      stream: null,
+      hasAudio: true,
+      hasVideo: true,
+      connectionStatus: "waiting",
+    },
+  };
+}
+
+export type PublishDataOutcome = "sent" | "skipped-disconnected" | "error";
+
+function withParticipantPatch(
+  prev: ParticipantInfo,
+  patch: Partial<ParticipantInfo>,
+): ParticipantInfo {
+  const nextId = patch.id !== undefined ? patch.id : prev.id;
+  const nextName = patch.name !== undefined ? patch.name : prev.name;
+  const nextIsLocal = patch.isLocal !== undefined ? patch.isLocal : prev.isLocal;
+  const nextStream = patch.stream !== undefined ? patch.stream : prev.stream;
+  const nextHasAudio = patch.hasAudio !== undefined ? patch.hasAudio : prev.hasAudio;
+  const nextHasVideo = patch.hasVideo !== undefined ? patch.hasVideo : prev.hasVideo;
+  const nextConnectionStatus =
+    patch.connectionStatus !== undefined ? patch.connectionStatus : prev.connectionStatus;
+
+  if (
+    prev.id === nextId &&
+    prev.name === nextName &&
+    prev.isLocal === nextIsLocal &&
+    prev.stream === nextStream &&
+    prev.hasAudio === nextHasAudio &&
+    prev.hasVideo === nextHasVideo &&
+    prev.connectionStatus === nextConnectionStatus
+  ) {
+    return prev;
+  }
+
+  return {
+    id: nextId,
+    name: nextName,
+    isLocal: nextIsLocal,
+    stream: nextStream,
+    hasAudio: nextHasAudio,
+    hasVideo: nextHasVideo,
+    connectionStatus: nextConnectionStatus,
+  };
 }
 
 export interface UseLiveKitRoomReturn {
@@ -36,7 +110,7 @@ export interface UseLiveKitRoomReturn {
   publishData: (
     data: Uint8Array,
     options?: { reliable?: boolean; topic?: string },
-  ) => Promise<void>;
+  ) => Promise<PublishDataOutcome>;
 }
 
 /**
@@ -54,6 +128,7 @@ export function useLiveKitRoom({
   roomId,
   participantName = "You",
   onDataReceived,
+  onParticipantDisconnected,
 }: UseLiveKitRoomOptions): UseLiveKitRoomReturn {
   const [isLiveKitConfigured, setIsLiveKitConfigured] = useState<boolean>(true);
   const [connectionStatus, setConnectionStatus] = useState<CallConnectionStatus>("idle");
@@ -67,6 +142,22 @@ export function useLiveKitRoom({
     onDataReceivedRef.current = onDataReceived;
   }, [onDataReceived]);
 
+  const onParticipantDisconnectedRef = useRef(onParticipantDisconnected);
+  useEffect(() => {
+    onParticipantDisconnectedRef.current = onParticipantDisconnected;
+  }, [onParticipantDisconnected]);
+
+  const fallbackLocalIdRef = useRef<string | null>(null);
+  const getOrCreateFallbackLocalId = useCallback((): string => {
+    if (!fallbackLocalIdRef.current) {
+      fallbackLocalIdRef.current =
+        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+          ? `user_${crypto.randomUUID().slice(0, 8)}`
+          : `user_${Math.random().toString(36).substring(2, 9)}`;
+    }
+    return fallbackLocalIdRef.current;
+  }, []);
+
   const [localParticipant, setLocalParticipant] = useState<ParticipantInfo>(() => ({
     // Deterministic initial ID to prevent React SSR hydration mismatch (#418); updated to unique ID post-mount
     id: "local-user",
@@ -78,25 +169,22 @@ export function useLiveKitRoom({
     connectionStatus: "connecting",
   }));
 
-  // Generate unique local participant ID post-mount to preserve uniqueness while keeping SSR deterministic
+  // Generate at most one stable unique local participant ID per mount while preserving SSR determinism
   useEffect(() => {
     const timer = setTimeout(() => {
+      const uniqueId = getOrCreateFallbackLocalId();
       setLocalParticipant((prev) => {
-        if (prev.id === "local-user") {
-          const uniqueId =
-            typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-              ? `user_${crypto.randomUUID().slice(0, 8)}`
-              : `user_${Math.random().toString(36).substring(2, 9)}`;
-          return { ...prev, id: uniqueId };
+        if (prev.id !== "local-user" || prev.id === uniqueId) {
+          return prev;
         }
-        return prev;
+        return withParticipantPatch(prev, { id: uniqueId });
       });
     }, 0);
     return () => clearTimeout(timer);
-  }, []);
+  }, [getOrCreateFallbackLocalId]);
 
   const [remoteParticipant, setRemoteParticipant] = useState<ParticipantInfo>({
-    id: "remote-partner",
+    id: DEFAULT_REMOTE_PARTICIPANT_ID,
     name: "Partner",
     isLocal: false,
     stream: null,
@@ -111,6 +199,7 @@ export function useLiveKitRoom({
     videoTrack?: RemoteTrack;
     audioTrack?: RemoteTrack;
   }>({});
+  const lastRealRemoteIdRef = useRef<string | null>(null);
   const isConnectingRef = useRef<boolean>(false);
   const audioElementRef = useRef<HTMLAudioElement | null>(null);
 
@@ -150,15 +239,16 @@ export function useLiveKitRoom({
       );
       const stream = new MediaStream(tracks);
       localStreamRef.current = stream;
-      setLocalParticipant((prev) => ({
-        ...prev,
-        id: room.localParticipant.identity || prev.id,
-        name: room.localParticipant.name || prev.name,
-        stream,
-        hasAudio: !room.localParticipant.isMicrophoneEnabled ? false : true,
-        hasVideo: !room.localParticipant.isCameraEnabled ? false : true,
-        connectionStatus: "connected",
-      }));
+      setLocalParticipant((prev) =>
+        withParticipantPatch(prev, {
+          id: room.localParticipant.identity || prev.id,
+          name: room.localParticipant.name || prev.name,
+          stream,
+          hasAudio: !room.localParticipant.isMicrophoneEnabled ? false : true,
+          hasVideo: !room.localParticipant.isCameraEnabled ? false : true,
+          connectionStatus: "connected",
+        }),
+      );
     }
   }, []);
 
@@ -175,6 +265,10 @@ export function useLiveKitRoom({
     const stream = tracks.length > 0 ? new MediaStream(tracks) : null;
     const hasActiveVideo = Boolean(remoteTracksRef.current.videoTrack && !remoteTracksRef.current.videoTrack.isMuted);
     const hasActiveAudio = Boolean(remoteTracksRef.current.audioTrack && !remoteTracksRef.current.audioTrack.isMuted);
+
+    if (participant.identity && participant.identity !== DEFAULT_REMOTE_PARTICIPANT_ID) {
+      lastRealRemoteIdRef.current = participant.identity;
+    }
 
     setRemoteParticipant({
       id: participant.identity,
@@ -207,7 +301,7 @@ export function useLiveKitRoom({
       const tokenData = await tokenRes.json();
 
       if (tokenData.identity) {
-        setLocalParticipant((prev) => ({ ...prev, id: tokenData.identity }));
+        setLocalParticipant((prev) => withParticipantPatch(prev, { id: tokenData.identity }));
       }
 
       // Check if credentials are configured on server
@@ -222,11 +316,12 @@ export function useLiveKitRoom({
             audio: true,
           });
           localStreamRef.current = fallbackStream;
-          setLocalParticipant((prev) => ({
-            ...prev,
-            stream: fallbackStream,
-            connectionStatus: "connected",
-          }));
+          setLocalParticipant((prev) =>
+            withParticipantPatch(prev, {
+              stream: fallbackStream,
+              connectionStatus: "connected",
+            }),
+          );
         } catch {
           // Ignore fallback device error if permissions not granted
         }
@@ -270,6 +365,9 @@ export function useLiveKitRoom({
 
       // Remote Participant Connected
       room.on(RoomEvent.ParticipantConnected, (participant: RemoteParticipant) => {
+        if (participant.identity && participant.identity !== DEFAULT_REMOTE_PARTICIPANT_ID) {
+          lastRealRemoteIdRef.current = participant.identity;
+        }
         setRemoteParticipant((prev) => ({
           ...prev,
           id: participant.identity,
@@ -279,17 +377,25 @@ export function useLiveKitRoom({
       });
 
       // Remote Participant Disconnected
-      room.on(RoomEvent.ParticipantDisconnected, () => {
+      room.on(RoomEvent.ParticipantDisconnected, (participant: RemoteParticipant) => {
         remoteTracksRef.current = {};
-        setRemoteParticipant({
-          id: "remote-partner",
-          name: "Partner",
-          isLocal: false,
-          stream: null,
-          hasAudio: true,
-          hasVideo: true,
-          connectionStatus: "waiting",
-        });
+        const departedArgId = participant?.identity;
+        const cachedRealId = lastRealRemoteIdRef.current;
+        const resolvedDepartedId =
+          (departedArgId && departedArgId !== DEFAULT_REMOTE_PARTICIPANT_ID ? departedArgId : null) ||
+          (cachedRealId && cachedRealId !== DEFAULT_REMOTE_PARTICIPANT_ID ? cachedRealId : null);
+
+        if (resolvedDepartedId) {
+          onParticipantDisconnectedRef.current?.(resolvedDepartedId);
+        }
+        if (lastRealRemoteIdRef.current === resolvedDepartedId) {
+          lastRealRemoteIdRef.current = null;
+        }
+
+        setRemoteParticipant(
+          (prev) =>
+            resolveRemoteParticipantOnDisconnect(prev, departedArgId, cachedRealId).nextState,
+        );
       });
 
       // DataChannel Messages Received (Flower Sync, Gestures, State Sync)
@@ -297,6 +403,13 @@ export function useLiveKitRoom({
         RoomEvent.DataReceived,
         (payload: Uint8Array, participant?: RemoteParticipant, _kind?: unknown, topic?: string) => {
           const senderId = participant?.identity || "unknown";
+          if (
+            participant?.identity &&
+            participant.identity !== DEFAULT_REMOTE_PARTICIPANT_ID &&
+            room.remoteParticipants.has(participant.identity)
+          ) {
+            lastRealRemoteIdRef.current = participant.identity;
+          }
           onDataReceivedRef.current?.(payload, senderId, topic);
         },
       );
@@ -364,14 +477,15 @@ export function useLiveKitRoom({
       await room.connect(tokenData.url, tokenData.token);
       console.log("[LiveKit] Room connected. Connection state:", room.state);
 
-      const localId = room.localParticipant.identity || tokenData.identity || `user_${Math.random().toString(36).substring(2, 9)}`;
+      const localId = room.localParticipant.identity || tokenData.identity || getOrCreateFallbackLocalId();
       const localName = room.localParticipant.name || participantName;
-      setLocalParticipant((prev) => ({
-        ...prev,
-        id: localId,
-        name: localName,
-        connectionStatus: "connected",
-      }));
+      setLocalParticipant((prev) =>
+        withParticipantPatch(prev, {
+          id: localId,
+          name: localName,
+          connectionStatus: "connected",
+        }),
+      );
 
       // 4. Publish local audio and video tracks
       console.log("[LiveKit] Enabling camera and microphone...");
@@ -382,12 +496,26 @@ export function useLiveKitRoom({
       // Check if remote participants already in room
       const existingRemote = Array.from(room.remoteParticipants.values())[0];
       if (existingRemote) {
+        if (existingRemote.identity && existingRemote.identity !== DEFAULT_REMOTE_PARTICIPANT_ID) {
+          lastRealRemoteIdRef.current = existingRemote.identity;
+        }
         setRemoteParticipant((prev) => ({
           ...prev,
           id: existingRemote.identity,
           name: existingRemote.name || "Partner",
           connectionStatus: "connected",
         }));
+      } else {
+        lastRealRemoteIdRef.current = null;
+        setRemoteParticipant({
+          id: DEFAULT_REMOTE_PARTICIPANT_ID,
+          name: "Partner",
+          isLocal: false,
+          stream: null,
+          hasAudio: true,
+          hasVideo: true,
+          connectionStatus: "waiting",
+        });
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Failed to connect to video call";
@@ -396,14 +524,26 @@ export function useLiveKitRoom({
     } finally {
       isConnectingRef.current = false;
     }
-  }, [enabled, roomId, participantName, updateLocalStreamFromRoom, updateRemoteStream]);
+  }, [enabled, roomId, participantName, updateLocalStreamFromRoom, updateRemoteStream, getOrCreateFallbackLocalId]);
 
   // Clean disconnect
   const disconnect = useCallback(() => {
-    if (roomRef.current && roomRef.current.state !== ConnectionState.Disconnected) {
-      roomRef.current.disconnect();
+    const activeRoom = roomRef.current;
+    const cachedRealId = lastRealRemoteIdRef.current;
+    if (activeRoom) {
+      for (const remote of activeRoom.remoteParticipants.values()) {
+        if (remote.identity && remote.identity !== DEFAULT_REMOTE_PARTICIPANT_ID) {
+          onParticipantDisconnectedRef.current?.(remote.identity);
+        }
+      }
+      if (activeRoom.state !== ConnectionState.Disconnected) {
+        activeRoom.disconnect();
+      }
       roomRef.current = null;
+    } else if (cachedRealId && cachedRealId !== DEFAULT_REMOTE_PARTICIPANT_ID) {
+      onParticipantDisconnectedRef.current?.(cachedRealId);
     }
+    lastRealRemoteIdRef.current = null;
 
     if (localStreamRef.current) {
       localStreamRef.current.getTracks().forEach((t) => t.stop());
@@ -417,8 +557,12 @@ export function useLiveKitRoom({
 
     remoteTracksRef.current = {};
     setConnectionStatus("idle");
-    setLocalParticipant((prev) => ({ ...prev, stream: null, connectionStatus: "waiting" }));
-    setRemoteParticipant((prev) => ({ ...prev, stream: null, connectionStatus: "waiting" }));
+    setLocalParticipant((prev) =>
+      withParticipantPatch(prev, { stream: null, connectionStatus: "waiting" }),
+    );
+    setRemoteParticipant(
+      (prev) => resolveRemoteParticipantOnDisconnect(prev, undefined, cachedRealId).nextState,
+    );
   }, []);
 
   // Connect on mount when enabled
@@ -453,7 +597,7 @@ export function useLiveKitRoom({
       });
     }
 
-    setLocalParticipant((prev) => ({ ...prev, hasAudio: !nextMuted }));
+    setLocalParticipant((prev) => withParticipantPatch(prev, { hasAudio: !nextMuted }));
   }, [isAudioMuted]);
 
   // Independent camera toggle
@@ -472,7 +616,7 @@ export function useLiveKitRoom({
         });
       }
 
-      setLocalParticipant((prev) => ({ ...prev, hasVideo: !nextVideoOff }));
+      setLocalParticipant((prev) => withParticipantPatch(prev, { hasVideo: !nextVideoOff }));
     } catch (err) {
       console.warn("Camera toggle failed:", err);
       setIsVideoOff(!nextVideoOff);
@@ -481,17 +625,22 @@ export function useLiveKitRoom({
 
   // Encapsulated DataChannel publisher (safe fallback if disconnected or local-only)
   const publishData = useCallback(
-    async (data: Uint8Array, options?: { reliable?: boolean; topic?: string }) => {
+    async (
+      data: Uint8Array,
+      options?: { reliable?: boolean; topic?: string },
+    ): Promise<PublishDataOutcome> => {
       if (!roomRef.current || roomRef.current.state !== ConnectionState.Connected) {
-        return;
+        return "skipped-disconnected";
       }
       try {
         await roomRef.current.localParticipant.publishData(data as unknown as Uint8Array<ArrayBuffer>, {
           reliable: options?.reliable ?? true,
           topic: options?.topic ?? "mi-amor:flower-sync",
         });
+        return "sent";
       } catch (err) {
         console.warn("LiveKit publishData failed:", err);
+        return "error";
       }
     },
     [],

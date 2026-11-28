@@ -2,36 +2,85 @@
  * MediaPipe Hand Landmarker Manager
  *
  * Manages the lifecycle and inference execution of Google MediaPipe Tasks Vision HandLandmarker.
- * - Asynchronously initializes WASM and model assets
- * - Prefers local self-hosted assets with graceful fallback
- * - Prefers GPU acceleration with safe CPU fallback
+ * - Uses shared MediaPipeVisionRuntime (local /mediapipe/wasm once, CDN fallback, consumer lease isolation)
+ * - Prefers local self-hosted model assets with graceful CDN fallback
+ * - Uses configurable hardware-adaptive GPU/CPU delegate selection with safe fallback & bounded retries
  * - Safe against overlapping initialization and disposal calls (including React StrictMode)
  * - Configures VIDEO running mode for up to 2 hands (21 landmarks each)
  */
 
 import {
   HandLandmarker,
-  FilesetResolver,
+  HandLandmarkerOptions,
   HandLandmarkerResult,
 } from "@mediapipe/tasks-vision";
 import { HandTrackingResult, DetectedHand, LandmarkPoint, HandTrackingListener } from "./types";
 import { gestureRecognizer } from "./gestureRecognizer";
 import { handTracker } from "./handTracker";
+import {
+  buildModelAttempts,
+  CDN_WASM_PATH,
+  createMediaPipeAbortError,
+  DEFAULT_INIT_RETRY_OPTIONS,
+  InitializeWithRecoveryOptions,
+  isMediaPipeAbortError,
+  LOCAL_WASM_PATH,
+  MediaPipeDelegate,
+  MediaPipeDelegatePreference,
+  MediaPipeModelAttempt,
+  MediaPipeModelSource,
+  MediaPipeVisionRuntime,
+  visionRuntime as defaultVisionRuntime,
+  VisionRuntimeLease,
+  VisionWasmFileset,
+} from "@/lib/mediapipe/visionRuntime";
 
-const LOCAL_WASM_PATH = "/mediapipe/wasm";
-const CDN_WASM_PATH = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21/wasm";
+export { LOCAL_WASM_PATH, CDN_WASM_PATH };
+export type { MediaPipeModelSource };
 
-const LOCAL_MODEL_PATH = "/mediapipe/models/hand_landmarker.task";
-const CDN_MODEL_PATH =
+export const LOCAL_HAND_MODEL_PATH = "/mediapipe/models/hand_landmarker.task";
+export const CDN_HAND_MODEL_PATH =
   "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
+
+export type HandLandmarkerAttempt = MediaPipeModelAttempt;
+
+/**
+ * Builds the ordered initialization fallback sequence: always prefers locally hosted
+ * `/mediapipe/models/hand_landmarker.task` before falling back to GCS CDN.
+ */
+export function buildHandLandmarkerAttempts(
+  preferredDelegate: MediaPipeDelegate = "GPU",
+  allowGpu = true,
+): HandLandmarkerAttempt[] {
+  return buildModelAttempts(LOCAL_HAND_MODEL_PATH, CDN_HAND_MODEL_PATH, preferredDelegate, allowGpu);
+}
+
+type CreateHandLandmarkerFn = (
+  fileset: VisionWasmFileset,
+  options: HandLandmarkerOptions,
+) => Promise<HandLandmarker>;
+
+export interface HandLandmarkerTestingHooks {
+  runtime?: MediaPipeVisionRuntime;
+  createLandmarker?: CreateHandLandmarkerFn;
+}
 
 class HandLandmarkerManager {
   private static instance: HandLandmarkerManager | null = null;
   private landmarker: HandLandmarker | null = null;
   private initPromise: Promise<HandLandmarker> | null = null;
+  private initAbortController: AbortController | null = null;
+  private runtimeLease: VisionRuntimeLease | null = null;
   private lastTimestampMs = 0;
   private isGpuSupported = true;
+  private activeDelegate: MediaPipeDelegate | null = null;
+  private modelSource: MediaPipeModelSource | null = null;
+  private unavailable = false;
   private sessionId = 0;
+
+  private runtime: MediaPipeVisionRuntime = defaultVisionRuntime;
+  private createLandmarker: CreateHandLandmarkerFn = (fileset, options) =>
+    HandLandmarker.createFromOptions(fileset, options);
 
   // Reusable offscreen canvas for downsampled inference (preserves video quality on display)
   private downsampleCanvas: HTMLCanvasElement | null = null;
@@ -50,11 +99,32 @@ class HandLandmarkerManager {
   }
 
   /**
-   * Initializes the HandLandmarker asynchronously.
-   * Reuses ongoing promise if called multiple times concurrently.
-   * Tracks session ID to prevent race conditions during unmount/dispose.
+   * Configures isolated runtime/model factory dependencies for automated testing.
+   * Passing null restores default production MediaPipe dependencies.
    */
-  public async initialize(preferredDelegate: "GPU" | "CPU" = "GPU"): Promise<HandLandmarker> {
+  public setTestingHooks(hooks: HandLandmarkerTestingHooks | null): void {
+    this.dispose();
+    if (!hooks) {
+      this.runtime = defaultVisionRuntime;
+      this.createLandmarker = (fileset, options) =>
+        HandLandmarker.createFromOptions(fileset, options);
+      return;
+    }
+    this.runtime = hooks.runtime ?? defaultVisionRuntime;
+    this.createLandmarker =
+      hooks.createLandmarker ??
+      ((fileset, options) => HandLandmarker.createFromOptions(fileset, options));
+  }
+
+  /**
+   * Initializes the HandLandmarker asynchronously.
+   * Reuses ongoing promise if called multiple times concurrently and shares WASM via visionRuntime.
+   * Tracks session ID and lease ownership to prevent disposal races across managers or StrictMode.
+   */
+  public async initialize(
+    preferredDelegate: MediaPipeDelegatePreference = "auto",
+    options?: InitializeWithRecoveryOptions,
+  ): Promise<HandLandmarker> {
     if (this.landmarker) {
       return this.landmarker;
     }
@@ -68,53 +138,109 @@ class HandLandmarkerManager {
     }
 
     const currentSession = ++this.sessionId;
+    const abortController = new AbortController();
+    this.initAbortController = abortController;
+    this.unavailable = false;
 
-    this.initPromise = (async () => {
+    const lease = this.runtime.acquireLease("hand");
+    this.releaseRuntimeLease();
+    this.runtimeLease = lease;
+
+    const initTask = (async () => {
       try {
-        // Step 1: Initialize FilesetResolver (Local primary, CDN fallback)
-        let vision: Awaited<ReturnType<typeof FilesetResolver.forVisionTasks>>;
-        try {
-          vision = await FilesetResolver.forVisionTasks(LOCAL_WASM_PATH);
-        } catch (wasmLocalError) {
-          console.warn("MediaPipe local WASM failed, falling back to CDN:", wasmLocalError);
-          vision = await FilesetResolver.forVisionTasks(CDN_WASM_PATH);
+        const delegatePlan = await this.runtime.resolveDelegatePlan(
+          preferredDelegate,
+          options?.delegateConfig,
+        );
+
+        if (this.sessionId !== currentSession || abortController.signal.aborted) {
+          throw createMediaPipeAbortError("Initialization aborted: session disposed.");
         }
 
-        // Check if disposal occurred while downloading WASM
-        if (this.sessionId !== currentSession) {
-          throw new Error("Initialization aborted: session disposed.");
-        }
+        const retryMax = options?.maxRetries ?? DEFAULT_INIT_RETRY_OPTIONS.maxRetries;
+        const retryBaseDelayMs =
+          options?.retryBaseDelayMs ?? DEFAULT_INIT_RETRY_OPTIONS.baseDelayMs;
 
-        // Step 2: Initialize HandLandmarker with requested delegate first
-        const landmarker = await this.createLandmarkerWithFallback(vision, currentSession, preferredDelegate);
+        const landmarker = await this.runtime.retryWithBackoff(
+          () =>
+            this.runtime.enqueueModelInit("hand", abortController.signal, async () => {
+              const vision = await lease.getFileset(abortController.signal);
+              if (this.sessionId !== currentSession || abortController.signal.aborted) {
+                throw createMediaPipeAbortError("Initialization aborted: session disposed.");
+              }
+              return this.createLandmarkerWithFallback(
+                vision,
+                currentSession,
+                abortController.signal,
+                delegatePlan.primaryDelegate,
+                delegatePlan.allowGpu,
+              );
+            }),
+          {
+            maxRetries: retryMax,
+            baseDelayMs: retryBaseDelayMs,
+            signal: abortController.signal,
+            onRetry: (err, attemptIndex, delayMs) => {
+              console.warn(
+                `HandLandmarker init attempt ${attemptIndex + 1} failed; retrying in ${delayMs}ms:`,
+                err,
+              );
+            },
+          },
+        );
 
         // Check if disposal occurred while creating landmarker
-        if (this.sessionId !== currentSession) {
+        if (this.sessionId !== currentSession || abortController.signal.aborted) {
           try {
             landmarker.close();
           } catch (e) {
             console.warn("Error closing aborted landmarker:", e);
           }
-          throw new Error("Initialization aborted: session disposed.");
+          throw createMediaPipeAbortError("Initialization aborted: session disposed.");
         }
 
         this.landmarker = landmarker;
+        if (this.initAbortController === abortController) {
+          this.initAbortController = null;
+        }
         return landmarker;
       } catch (err) {
         if (this.sessionId === currentSession) {
           this.initPromise = null;
+          if (this.initAbortController === abortController) {
+            this.initAbortController = null;
+          }
+          if (!isMediaPipeAbortError(err)) {
+            this.unavailable = true;
+          }
+          if (this.runtimeLease === lease) {
+            lease.release();
+            this.runtimeLease = null;
+          }
+        } else {
+          lease.release();
         }
         throw err;
       }
     })();
 
-    return this.initPromise;
+    this.initPromise = initTask;
+    return initTask;
+  }
+
+  private releaseRuntimeLease(): void {
+    if (this.runtimeLease) {
+      this.runtimeLease.release();
+      this.runtimeLease = null;
+    }
   }
 
   private async createLandmarkerWithFallback(
-    vision: Awaited<ReturnType<typeof FilesetResolver.forVisionTasks>>,
+    vision: VisionWasmFileset,
     session: number,
-    preferredDelegate: "GPU" | "CPU" = "GPU",
+    signal: AbortSignal,
+    preferredDelegate: MediaPipeDelegate = "GPU",
+    allowGpu = true,
   ): Promise<HandLandmarker> {
     const baseConfig = {
       runningMode: "VIDEO" as const,
@@ -124,65 +250,37 @@ class HandLandmarkerManager {
       minTrackingConfidence: 0.25,
     };
 
-    if (preferredDelegate === "CPU") {
+    const attempts = buildHandLandmarkerAttempts(preferredDelegate, allowGpu);
+    let lastError: unknown = null;
+
+    for (const attempt of attempts) {
+      if (this.sessionId !== session || signal.aborted) {
+        throw createMediaPipeAbortError("Initialization aborted");
+      }
       try {
-        if (this.sessionId !== session) throw new Error("Initialization aborted");
-        const landmarker = await HandLandmarker.createFromOptions(vision, {
+        const landmarker = await this.createLandmarker(vision, {
           ...baseConfig,
           baseOptions: {
-            modelAssetPath: LOCAL_MODEL_PATH,
-            delegate: "CPU",
+            modelAssetPath: attempt.modelAssetPath,
+            delegate: attempt.delegate,
           },
         });
-        this.isGpuSupported = false;
+        this.isGpuSupported = attempt.delegate === "GPU";
+        this.activeDelegate = attempt.delegate;
+        this.modelSource = attempt.source;
         return landmarker;
-      } catch (cpuErr) {
-        console.warn("Direct CPU initialization failed, trying GPU:", cpuErr);
+      } catch (err) {
+        lastError = err;
+        console.warn(
+          `HandLandmarker init failed (${attempt.delegate}, ${attempt.modelAssetPath}):`,
+          err,
+        );
       }
     }
 
-    // Attempt 1: Local model + GPU
-    try {
-      if (this.sessionId !== session) throw new Error("Initialization aborted");
-      const landmarker = await HandLandmarker.createFromOptions(vision, {
-        ...baseConfig,
-        baseOptions: {
-          modelAssetPath: LOCAL_MODEL_PATH,
-          delegate: "GPU",
-        },
-      });
-      this.isGpuSupported = true;
-      return landmarker;
-    } catch (gpuError) {
-      if (this.sessionId !== session) throw gpuError;
-      console.warn("MediaPipe GPU delegate or local model failed; falling back to CPU:", gpuError);
-      this.isGpuSupported = false;
-    }
-
-    // Attempt 2: Local model + CPU
-    try {
-      if (this.sessionId !== session) throw new Error("Initialization aborted");
-      return await HandLandmarker.createFromOptions(vision, {
-        ...baseConfig,
-        baseOptions: {
-          modelAssetPath: LOCAL_MODEL_PATH,
-          delegate: "CPU",
-        },
-      });
-    } catch (cpuError) {
-      if (this.sessionId !== session) throw cpuError;
-      console.warn("MediaPipe local model CPU initialization failed, trying CDN fallback:", cpuError);
-    }
-
-    // Attempt 3: CDN model + CPU (resilient backup)
-    if (this.sessionId !== session) throw new Error("Initialization aborted");
-    return await HandLandmarker.createFromOptions(vision, {
-      ...baseConfig,
-      baseOptions: {
-        modelAssetPath: CDN_MODEL_PATH,
-        delegate: "CPU",
-      },
-    });
+    throw lastError instanceof Error
+      ? lastError
+      : new Error("Failed to initialize HandLandmarker with all delegates and model sources.");
   }
 
   /**
@@ -350,6 +448,18 @@ class HandLandmarkerManager {
     return this.isGpuSupported;
   }
 
+  public getActiveDelegate(): MediaPipeDelegate | null {
+    return this.activeDelegate;
+  }
+
+  public getModelSource(): MediaPipeModelSource | null {
+    return this.modelSource;
+  }
+
+  public isUnavailable(): boolean {
+    return this.unavailable;
+  }
+
   public getInferenceDimensions(): { width: number; height: number } {
     return {
       width: this.lastDownsampleWidth || 320,
@@ -361,10 +471,22 @@ class HandLandmarkerManager {
     return this.landmarker !== null;
   }
 
+  public isInitialized(): boolean {
+    return this.landmarker !== null;
+  }
+
   public dispose(): void {
-    // Invalidate in-flight initialization
+    // Invalidate in-flight initialization and release only this manager's runtime lease
     this.sessionId++;
+    if (this.initAbortController) {
+      this.initAbortController.abort(createMediaPipeAbortError());
+      this.initAbortController = null;
+    }
     this.initPromise = null;
+    this.releaseRuntimeLease();
+    this.activeDelegate = null;
+    this.modelSource = null;
+    this.unavailable = false;
 
     if (this.downsampleCanvas) {
       this.downsampleCanvas.width = 0;
@@ -390,6 +512,7 @@ class HandLandmarkerManager {
 }
 
 export const handLandmarkerManager = HandLandmarkerManager.getInstance();
+export { HandLandmarkerManager };
 
 if (typeof window !== "undefined") {
   (

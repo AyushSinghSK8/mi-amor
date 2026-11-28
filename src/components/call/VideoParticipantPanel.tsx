@@ -100,17 +100,17 @@ function VideoParticipantPanelComponent({
         .some((t) => t.enabled && t.readyState === "live"),
     );
 
-  // Notify parent of the local video element for hand tracking
+  // Notify parent of the panel video element (local for gesture tracking; remote read-only for overlay projection)
   useEffect(() => {
-    if (participant.isLocal && onVideoRef) {
+    if (onVideoRef) {
       onVideoRef(videoRef.current);
     }
     return () => {
-      if (participant.isLocal && onVideoRef) {
+      if (onVideoRef) {
         onVideoRef(null);
       }
     };
-  }, [participant.isLocal, onVideoRef]);
+  }, [onVideoRef]);
 
   // Synchronize MediaStream with video element and manage playback
   useEffect(() => {

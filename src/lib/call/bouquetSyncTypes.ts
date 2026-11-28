@@ -499,6 +499,90 @@ export function decodeBouquetSyncMessage(data: Uint8Array): BouquetSyncMessage |
 }
 
 /**
+ * Compares two SharedBouquetState snapshots by structural values rather than object identity
+ * so redundant identity/state updates never trigger unnecessary React re-renders.
+ */
+export function areSharedBouquetStatesEqual(
+  a: Readonly<SharedBouquetState> | null | undefined,
+  b: Readonly<SharedBouquetState> | null | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+
+  if (
+    a.version !== b.version ||
+    (a.ownerId ?? null) !== (b.ownerId ?? null) ||
+    a.holderId !== b.holderId ||
+    a.isHolding !== b.isHolding ||
+    Boolean(a.isActive) !== Boolean(b.isActive) ||
+    a.primaryFlower !== b.primaryFlower ||
+    a.secondaryFlower !== b.secondaryFlower ||
+    a.activeCompositionMode !== b.activeCompositionMode ||
+    a.activeCompositionId !== b.activeCompositionId ||
+    a.contributions.length !== b.contributions.length
+  ) {
+    return false;
+  }
+
+  const aAnchor = a.holderAnchor;
+  const bAnchor = b.holderAnchor;
+  if (Boolean(aAnchor) !== Boolean(bAnchor)) {
+    return false;
+  }
+  if (
+    aAnchor &&
+    bAnchor &&
+    (aAnchor.x !== bAnchor.x ||
+      aAnchor.y !== bAnchor.y ||
+      (aAnchor.z ?? 0) !== (bAnchor.z ?? 0) ||
+      (aAnchor.span ?? 0) !== (bAnchor.span ?? 0))
+  ) {
+    return false;
+  }
+
+  for (let i = 0; i < a.contributions.length; i++) {
+    const ac = a.contributions[i];
+    const bc = b.contributions[i];
+    if (
+      ac.id !== bc.id ||
+      ac.flower !== bc.flower ||
+      ac.secondaryFlower !== bc.secondaryFlower ||
+      ac.contributorId !== bc.contributorId ||
+      ac.contributorName !== bc.contributorName ||
+      ac.order !== bc.order
+    ) {
+      return false;
+    }
+  }
+
+  const aSlots = a.slots;
+  const bSlots = b.slots;
+  if ((aSlots?.length ?? 0) !== (bSlots?.length ?? 0)) {
+    return false;
+  }
+  if (aSlots && bSlots) {
+    for (let i = 0; i < aSlots.length; i++) {
+      if (
+        aSlots[i].index !== bSlots[i].index ||
+        aSlots[i].species !== bSlots[i].species ||
+        aSlots[i].role !== bSlots[i].role
+      ) {
+        return false;
+      }
+    }
+  }
+
+  return (
+    a.customComposition?.id === b.customComposition?.id &&
+    a.customComposition?.title === b.customComposition?.title &&
+    (a.customComposition?.slots?.length ?? 0) === (b.customComposition?.slots?.length ?? 0) &&
+    (a.customCatalog === b.customCatalog ||
+      (a.customCatalog ? Object.keys(a.customCatalog).length : 0) ===
+        (b.customCatalog ? Object.keys(b.customCatalog).length : 0))
+  );
+}
+
+/**
  * Deterministic Participant-Owned Bouquet State Manager.
  *
  * Implements independent, participant-owned bouquet state machines:
@@ -655,12 +739,21 @@ export class SharedBouquetManager {
     }
 
     if (oldClientId && oldClientId !== clientId) {
+      const hasActiveOrOwnedBouquet =
+        this.localState.contributions.length > 0 ||
+        Boolean(this.localState.isActive) ||
+        Boolean(this.localState.isHolding);
+
       let stateChanged = false;
       let newHolderId = this.localState.holderId;
-      if (this.localState.holderId === oldClientId || !this.localState.holderId) {
+      if (this.localState.holderId === oldClientId) {
+        newHolderId = clientId;
+        stateChanged = true;
+      } else if (!this.localState.holderId && hasActiveOrOwnedBouquet) {
         newHolderId = clientId;
         stateChanged = true;
       }
+
       const updatedContributions = this.localState.contributions.map((c) => {
         if (c.contributorId === oldClientId) {
           stateChanged = true;
@@ -672,6 +765,7 @@ export class SharedBouquetManager {
         }
         return c;
       });
+
       if (stateChanged) {
         this.localState = {
           ...this.localState,
@@ -681,6 +775,11 @@ export class SharedBouquetManager {
           lastUpdated: Date.now(),
         };
         return true;
+      }
+
+      // Empty/inactive local bouquet: keep ownerId synchronized without churn or bogus holderId assignment
+      if (this.localState.ownerId !== clientId) {
+        this.localState.ownerId = clientId;
       }
     }
     return false;

@@ -25,10 +25,21 @@ import { SharedBouquetState, TwoHandAnchor, logBouquetSync } from "@/lib/call/bo
 import {
   deserializeComposition,
   deserializeCatalog,
-  registerCustomCompositions,
-  ACTIVE_BOUQUET_COMPOSITIONS,
   SerializedBouquetCatalog,
 } from "@/components/garden/flowers/bouquetCompositions";
+import {
+  createOverlayIdleState,
+  markOverlayNeedsClear,
+  readOverlayDeviceSignals,
+  resolveSharedBouquetRendererConfig,
+  shouldSyncSharedBouquet,
+  stepOverlayIdleTransition,
+} from "@/lib/call/overlayRenderPolicy";
+import {
+  recordDevOverlayDispose,
+  recordDevOverlayFrame,
+  recordDevOverlayMount,
+} from "@/lib/mediapipe/devDiagnostics";
 
 export interface SharedBouquetOverlayProps {
   /** Synchronized state of the shared bouquet */
@@ -123,13 +134,20 @@ export const SharedBouquetOverlay: React.FC<SharedBouquetOverlayProps> = ({
     rimLight.position.set(0, 300, -100);
     scene.add(rimLight);
 
+    const initialRendererConfig = resolveSharedBouquetRendererConfig(
+      readOverlayDeviceSignals(),
+      container.clientWidth || undefined,
+    );
     const renderer = new THREE.WebGLRenderer({
       alpha: true,
-      antialias: true,
-      powerPreference: "high-performance",
+      antialias: initialRendererConfig.antialias,
+      powerPreference: initialRendererConfig.powerPreference,
+      precision: initialRendererConfig.precision,
     });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    let currentPixelRatio = initialRendererConfig.effectivePixelRatio;
+    renderer.setPixelRatio(currentPixelRatio);
     renderer.setClearColor(0x000000, 0);
+    recordDevOverlayMount("sharedBouquet", currentPixelRatio);
 
     const canvas = renderer.domElement;
     canvas.style.position = "absolute";
@@ -168,7 +186,8 @@ export const SharedBouquetOverlay: React.FC<SharedBouquetOverlayProps> = ({
       lastKnownAnchor: { x: 0.5, y: 0.6 } as TwoHandAnchor,
     };
 
-    // 4. Zero-reflow ResizeObserver
+    // 4. Zero-reflow ResizeObserver & dynamic PiP/mobile DPR adaptation
+    const idleState = createOverlayIdleState();
     const sizeRef = { width: 0, height: 0 };
     const updateSize = (w: number, h: number) => {
       const rw = Math.round(w);
@@ -177,6 +196,12 @@ export const SharedBouquetOverlay: React.FC<SharedBouquetOverlayProps> = ({
       sizeRef.width = rw;
       sizeRef.height = rh;
 
+      const updatedConfig = resolveSharedBouquetRendererConfig(readOverlayDeviceSignals(), rw);
+      if (updatedConfig.effectivePixelRatio !== currentPixelRatio) {
+        currentPixelRatio = updatedConfig.effectivePixelRatio;
+        renderer.setPixelRatio(currentPixelRatio);
+      }
+
       camera.left = -rw / 2;
       camera.right = rw / 2;
       camera.top = rh / 2;
@@ -184,6 +209,7 @@ export const SharedBouquetOverlay: React.FC<SharedBouquetOverlayProps> = ({
       camera.updateProjectionMatrix();
 
       renderer.setSize(rw, rh, false);
+      markOverlayNeedsClear(idleState);
     };
 
     if (container.clientWidth > 0 && container.clientHeight > 0) {
@@ -237,17 +263,24 @@ export const SharedBouquetOverlay: React.FC<SharedBouquetOverlayProps> = ({
       // 1. Bouquet should be visible but composer hasn't built slots yet (!composer.built)
       // 2. Version changed (currentVersion !== motionState.lastSyncedVersion)
       const currentVersion = state?.version ?? (hasContributions ? contributions.length : 0);
-      const needsSync =
-        (shouldBeVisible && !composer.built) ||
-        (currentVersion !== motionState.lastSyncedVersion);
+      const needsSync = shouldSyncSharedBouquet({
+        shouldBeVisible,
+        currentScale: motionState.currentScale,
+        composerBuilt: composer.built,
+        hasContributions,
+        currentVersion,
+        lastSyncedVersion: motionState.lastSyncedVersion,
+      });
 
       if (needsSync) {
         motionState.lastSyncedVersion = currentVersion;
 
-        // Ingest and register any custom composition or catalog sent over LiveKit
+        // Ingest isolated transient composition or catalog sent over LiveKit (never mutates ACTIVE_BOUQUET_COMPOSITIONS)
         if (state?.customComposition) {
           const comp = deserializeComposition(state.customComposition);
-          registerCustomCompositions({ [comp.id]: comp });
+          composer.setTransientComposition(comp);
+        } else if (!state?.customCatalog) {
+          composer.setTransientComposition(null);
         }
         if (state?.customCatalog) {
           const cat = deserializeCatalog({
@@ -255,13 +288,15 @@ export const SharedBouquetOverlay: React.FC<SharedBouquetOverlayProps> = ({
             lastModified: "",
             compositions: state.customCatalog as SerializedBouquetCatalog["compositions"],
           });
-          registerCustomCompositions(cat);
+          composer.setTransientCatalog(cat);
+        } else if (!state?.customComposition) {
+          composer.setTransientCatalog(null);
         }
 
         if (state?.activeCompositionMode === "single" && state.activeCompositionId) {
           const compToApply = state.customComposition
             ? deserializeComposition(state.customComposition)
-            : ACTIVE_BOUQUET_COMPOSITIONS[state.activeCompositionId] || state.activeCompositionId;
+            : state.activeCompositionId;
           composer.setLiveKitCompositionConfig("single", compToApply);
         } else {
           composer.setLiveKitCompositionConfig("all");
@@ -285,6 +320,22 @@ export const SharedBouquetOverlay: React.FC<SharedBouquetOverlayProps> = ({
           });
         }
       }
+      // Stay completely idle with zero redundant render/clear passes when no bouquet is visible
+      if (
+        !shouldBeVisible &&
+        motionState.currentScale <= 0.005 &&
+        !idleState.isRenderedVisible &&
+        !idleState.needsIdleClear
+      ) {
+        motionState.currentScale = 0;
+        if (composer.group.visible) {
+          composer.group.visible = false;
+          composer.resetIndividualSway();
+        }
+        recordDevOverlayFrame("sharedBouquet", "idle-skip", currentPixelRatio);
+        return;
+      }
+
       const targetScale = shouldBeVisible ? 1.0 : 0.0;
       const scaleSpeed = shouldBeVisible ? 10.0 : 14.0;
       motionState.currentScale +=
@@ -412,12 +463,33 @@ export const SharedBouquetOverlay: React.FC<SharedBouquetOverlayProps> = ({
         swayOptions.enableSecondaryMotion = enableSecondaryMotionRef.current;
         composer.update(t, swayOptions);
 
-        renderer.render(scene, camera);
+        const frameAction = stepOverlayIdleTransition(idleState, true);
+        if (
+          frameAction.nextDomVisibility &&
+          container.style.visibility !== frameAction.nextDomVisibility
+        ) {
+          container.style.visibility = frameAction.nextDomVisibility;
+        }
+        if (frameAction.shouldRender) {
+          renderer.render(scene, camera);
+          recordDevOverlayFrame("sharedBouquet", "render", currentPixelRatio);
+        }
       } else {
+        motionState.currentScale = 0;
         if (composer.group.visible) {
           composer.group.visible = false;
           composer.resetIndividualSway();
+        }
+        const frameAction = stepOverlayIdleTransition(idleState, false);
+        if (
+          frameAction.nextDomVisibility &&
+          container.style.visibility !== frameAction.nextDomVisibility
+        ) {
+          container.style.visibility = frameAction.nextDomVisibility;
+        }
+        if (frameAction.shouldClear) {
           renderer.clear();
+          recordDevOverlayFrame("sharedBouquet", "clear", currentPixelRatio);
         }
       }
     };
@@ -433,6 +505,7 @@ export const SharedBouquetOverlay: React.FC<SharedBouquetOverlayProps> = ({
       composer.dispose();
       composerRef.current = null;
       renderer.dispose();
+      recordDevOverlayDispose("sharedBouquet");
       if (canvas.parentElement) {
         canvas.parentElement.removeChild(canvas);
       }
@@ -443,6 +516,7 @@ export const SharedBouquetOverlay: React.FC<SharedBouquetOverlayProps> = ({
     <div
       ref={containerRef}
       className={`pointer-events-none absolute inset-0 z-25 overflow-hidden ${className}`}
+      style={{ visibility: "hidden" }}
       aria-hidden="true"
     />
   );

@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "npx tsx tests/twoHandGesture.test.ts && npx tsx tests/flowerSync.test.ts"
+    "test": "node scripts/run-tsx.mjs tests/twoHandGesture.test.ts tests/flowerSync.test.ts"
   },
   "dependencies": {
     "@mediapipe/tasks-vision": "^0.10.21",

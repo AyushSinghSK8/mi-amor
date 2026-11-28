@@ -5,6 +5,16 @@ import * as THREE from "three";
 import { FlowerType, FlowerModel } from "@/components/garden/flowers/types";
 import { createFlowerModel } from "@/components/garden/flowers/FlowerFactory";
 import { HandFlowerState, HandSide } from "@/lib/call/flowerSyncTypes";
+import {
+  createOverlayIdleState,
+  markOverlayNeedsClear,
+  stepOverlayIdleTransition,
+} from "@/lib/call/overlayRenderPolicy";
+import {
+  recordDevOverlayDispose,
+  recordDevOverlayFrame,
+  recordDevOverlayMount,
+} from "@/lib/mediapipe/devDiagnostics";
 
 interface PalmFlowerOverlayProps {
   hands?: {
@@ -117,6 +127,7 @@ function PalmFlowerOverlayComponent({
     renderer.setPixelRatio(pixelRatio);
     renderer.setSize(width, height);
     renderer.setClearColor(0x000000, 0);
+    recordDevOverlayMount("palmFlower", pixelRatio);
     renderer.toneMapping = THREE.NoToneMapping;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.domElement.style.position = "absolute";
@@ -222,6 +233,7 @@ function PalmFlowerOverlayComponent({
     };
 
     // 4. Zero-reflow ResizeObserver
+    const idleState = createOverlayIdleState();
     const updateSize = (w: number, h: number) => {
       const rw = Math.round(w);
       const rh = Math.round(h);
@@ -235,6 +247,7 @@ function PalmFlowerOverlayComponent({
       camera.updateProjectionMatrix();
 
       renderer.setSize(rw, rh, false);
+      markOverlayNeedsClear(idleState);
     };
 
     if (container.clientWidth > 0 && container.clientHeight > 0) {
@@ -266,6 +279,23 @@ function PalmFlowerOverlayComponent({
       if (currentW === 0 || currentH === 0) return;
 
       const currentHands = externalHandsRef.current?.current || internalHandsRef.current;
+      const hasSummonedHand =
+        Boolean(currentHands.Left.isSummoned && currentHands.Left.anchor) ||
+        Boolean(currentHands.Right.isSummoned && currentHands.Right.anchor);
+      const hasVisibleScale =
+        slots.Left.currentScale > 0.005 || slots.Right.currentScale > 0.005;
+
+      // Stay completely idle without repeated renderer.clear() or coordinate math when hidden
+      if (
+        !hasSummonedHand &&
+        !hasVisibleScale &&
+        !idleState.isRenderedVisible &&
+        !idleState.needsIdleClear
+      ) {
+        recordDevOverlayFrame("palmFlower", "idle-skip", pixelRatio);
+        return;
+      }
+
       const mirrored = isMirroredRef.current;
       const videoEl = externalVideoRef.current?.current || videoElementRef.current;
 
@@ -408,20 +438,24 @@ function PalmFlowerOverlayComponent({
             slot.rotatorGroup.rotation.y = t * 0.25 + slot.phaseOffset;
           }
         } else {
+          slot.currentScale = 0;
           slot.anchorGroup.visible = false;
         }
       }
 
-      if (anyFlowerVisible) {
-        if (container.style.visibility !== "visible") {
-          container.style.visibility = "visible";
-        }
+      const frameAction = stepOverlayIdleTransition(idleState, anyFlowerVisible);
+      if (
+        frameAction.nextDomVisibility &&
+        container.style.visibility !== frameAction.nextDomVisibility
+      ) {
+        container.style.visibility = frameAction.nextDomVisibility;
+      }
+      if (frameAction.shouldRender) {
         renderer.render(scene, camera);
-      } else {
-        if (container.style.visibility !== "hidden") {
-          container.style.visibility = "hidden";
-        }
+        recordDevOverlayFrame("palmFlower", "render", pixelRatio);
+      } else if (frameAction.shouldClear) {
         renderer.clear();
+        recordDevOverlayFrame("palmFlower", "clear", pixelRatio);
       }
     };
 
@@ -441,6 +475,7 @@ function PalmFlowerOverlayComponent({
       }
 
       renderer.dispose();
+      recordDevOverlayDispose("palmFlower");
       if (container.contains(renderer.domElement)) {
         container.removeChild(renderer.domElement);
       }

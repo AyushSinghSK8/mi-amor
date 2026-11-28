@@ -10,6 +10,7 @@ import { AtmosphericBackdrop } from "./visuals/AtmosphericBackdrop";
 import {
   isVisualEnhancementsEnabled,
   estimateInitialHardwareTier,
+  QUALITY_PROFILES,
 } from "./visuals/qualityConfig";
 
 interface FlowerGardenProps {
@@ -121,11 +122,15 @@ export default function FlowerGarden({
           scene.add(backdrop.mesh);
 
           // Layers 1 & 3: TouchDesigner Curl Pollen System
+          const profileDprClamp = QUALITY_PROFILES[initialTier].dprClamp;
           pollenSystem = new CurlPollenSystem({
             sceneMode: "garden",
             initialTier,
             enableAdaptiveQuality: true,
-            dpr: Math.min(window.devicePixelRatio || 1, 2.0),
+            dpr: Math.min(window.devicePixelRatio || 1, profileDprClamp),
+            onTierChange: (newTier) => {
+              backdrop?.setTier(newTier);
+            },
           });
           scene.add(pollenSystem.group);
 
@@ -240,8 +245,20 @@ export default function FlowerGarden({
     // ── Animation Loop ────────────────────────────────────────────
     const initTime = initialTimeRef.current ?? 0;
     const startTime = performance.now() - initTime * 1000;
+    const headPosScratch = { x: 0, y: -29.6, z: 0 };
     let frameId: number;
     let lastTime = performance.now();
+
+    const syncBackdropHeadCenter = () => {
+      if (!backdrop) return;
+      if (flowerModel.getHeadPositionInto) {
+        flowerModel.getHeadPositionInto(headPosScratch);
+        backdrop.setFlowerCenter(headPosScratch.x, headPosScratch.y + 45);
+      } else {
+        const hp = flowerModel.getHeadPosition?.();
+        if (hp) backdrop.setFlowerCenter(hp.x, hp.y + 45);
+      }
+    };
 
     const animate = () => {
       frameId = requestAnimationFrame(animate);
@@ -265,11 +282,8 @@ export default function FlowerGarden({
       // Update atmospheric depth backdrop & particle systems
       flowerModel.update(t);
       if (backdrop) {
-        const headPos = flowerModel.getHeadPosition?.();
-        if (headPos) {
-          // Offset +45px above apex to illuminate the optical centroid of the blooming flower head canopy
-          backdrop.setFlowerCenter(headPos.x, headPos.y + 45);
-        }
+        // Offset +45px above apex to illuminate the optical centroid of the blooming flower head canopy
+        syncBackdropHeadCenter();
         backdrop.setBloomProgress(smoothBloom);
         backdrop.update(now);
       }
@@ -290,16 +304,20 @@ export default function FlowerGarden({
       renderer.render(scene, camera);
     };
 
+    // Pre-warm flower-head & calyx paths before Frame 1 so V8 optimizes transition branches upfront
+    if (flowerType !== "lily") {
+      flowerModel.update(3.9);
+      flowerModel.update(5.4);
+      flowerModel.update(15.0);
+    }
+
     // Immediate first render
     const initialT = fixedTimestamp !== null ? fixedTimestamp : initTime;
     const initialBloomRatio = Math.min(1.0, Math.max(0.0, initialT / 15.0));
     const initialSmoothBloom = initialBloomRatio * initialBloomRatio * (3.0 - 2.0 * initialBloomRatio);
     flowerModel.update(initialT);
     if (backdrop) {
-      const initialHeadPos = flowerModel.getHeadPosition?.();
-      if (initialHeadPos) {
-        backdrop.setFlowerCenter(initialHeadPos.x, initialHeadPos.y + 45);
-      }
+      syncBackdropHeadCenter();
       backdrop.setBloomProgress(initialSmoothBloom);
       backdrop.update(performance.now());
     }

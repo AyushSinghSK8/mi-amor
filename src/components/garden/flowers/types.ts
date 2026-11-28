@@ -47,6 +47,11 @@ export interface FlowerModel {
   getHeadPosition?(): { x: number; y: number; z: number };
 
   /**
+   * Zero-allocation variant filling a caller-owned scratch vector with dynamic flower-head position.
+   */
+  getHeadPositionInto?(out: { x: number; y: number; z: number }): void;
+
+  /**
    * Clean up WebGL resources (geometries, materials).
    */
   dispose(): void;

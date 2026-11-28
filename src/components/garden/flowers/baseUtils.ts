@@ -99,10 +99,48 @@ export function srgbToLinear(c255: number): number {
   return SRGB_TO_LINEAR_LUT[idx];
 }
 
+export interface BufferUpdateRange {
+  start: number;
+  count: number;
+}
+
+/**
+ * Synchronizes geometry drawRange and scoped WebGL buffer updateRanges for active vertices,
+ * avoiding full-buffer GPU uploads and per-frame object allocations.
+ */
+export function syncParticleBuffers(
+  geometry: THREE.BufferGeometry,
+  posAttr: THREE.BufferAttribute,
+  colAttr: THREE.BufferAttribute,
+  posRange: BufferUpdateRange,
+  colRange: BufferUpdateRange,
+  particleCount: number,
+): void {
+  geometry.setDrawRange(0, particleCount);
+  const activeFloats = particleCount * 3;
+  if (activeFloats <= 0) return;
+
+  posAttr.clearUpdateRanges();
+  posRange.count = activeFloats;
+  posAttr.updateRanges.push(posRange);
+  posAttr.needsUpdate = true;
+
+  colAttr.clearUpdateRanges();
+  colRange.count = activeFloats;
+  colAttr.updateRanges.push(colRange);
+  colAttr.needsUpdate = true;
+}
+
 export interface MidribResult {
   us: Float32Array;
   r: Float32Array;
   h: Float32Array;
+}
+
+// Precomputed u^1.6 power table for default K = 40 midrib integration (eliminates Math.pow in tight petal/leaf loops)
+const MIDRIB_U_POW_16_40 = new Float64Array(41);
+for (let i = 0; i <= 40; i++) {
+  MIDRIB_U_POW_16_40[i] = Math.pow(i / 40, 1.6);
 }
 
 /**
@@ -128,14 +166,25 @@ export function midrib(
   let sumR = 0;
   let sumH = 0;
 
-  for (let i = 1; i <= K; i++) {
-    const u = i / K;
-    us[i] = u;
-    const al = a0 + curl * Math.pow(u, 1.6);
-    sumR += Math.sin(al) * ds;
-    sumH += Math.cos(al) * ds;
-    r[i] = sumR;
-    h[i] = sumH;
+  if (K === 40) {
+    for (let i = 1; i <= 40; i++) {
+      us[i] = i * 0.025;
+      const al = a0 + curl * MIDRIB_U_POW_16_40[i];
+      sumR += Math.sin(al) * ds;
+      sumH += Math.cos(al) * ds;
+      r[i] = sumR;
+      h[i] = sumH;
+    }
+  } else {
+    for (let i = 1; i <= K; i++) {
+      const u = i / K;
+      us[i] = u;
+      const al = a0 + curl * Math.pow(u, 1.6);
+      sumR += Math.sin(al) * ds;
+      sumH += Math.cos(al) * ds;
+      r[i] = sumR;
+      h[i] = sumH;
+    }
   }
   return res;
 }
@@ -200,6 +249,22 @@ export function organicHarmonicSway(
     0.26 * Math.sin(1.618 * omega * t + phase * 1.3) +
     0.12 * Math.cos(2.414 * omega * t - phase * 0.7)
   );
+}
+
+/**
+ * Multi-harmonic non-mechanical subtle petal breathing within an exact amplitude budget.
+ */
+export function nonMechanicalPetalBreathe(
+  t: number,
+  omega: number,
+  phase: number,
+  amp: number,
+  bloomFactor: number,
+): number {
+  const wave =
+    0.72 * Math.sin(omega * t + phase) +
+    0.28 * Math.sin(1.6180339 * omega * t + phase * 1.37);
+  return wave * amp * bloomFactor;
 }
 
 let cachedReducedMotion: boolean | null = null;

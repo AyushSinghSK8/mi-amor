@@ -150,8 +150,10 @@ export function estimateInitialHardwareTier(): VisualQualityTier {
  * and downgrades or upgrades quality profile dynamically to maintain responsiveness.
  */
 export class AdaptivePerformanceTracker {
-  private frameTimes: number[] = [];
   private readonly windowSize = 60; // 60-frame moving window (~1 second)
+  private readonly frameTimes = new Float64Array(60);
+  private frameCount = 0;
+  private frameSum = 0;
   private lastTimestamp = 0;
   private currentTier: VisualQualityTier;
   private consecutiveSlowWindows = 0;
@@ -185,7 +187,8 @@ export class AdaptivePerformanceTracker {
     }
     if (this.currentTier !== tier) {
       this.currentTier = tier;
-      this.frameTimes = [];
+      this.frameCount = 0;
+      this.frameSum = 0;
       this.consecutiveSlowWindows = 0;
       this.consecutiveFastWindows = 0;
       this.onTierChange?.(tier);
@@ -211,13 +214,15 @@ export class AdaptivePerformanceTracker {
     // Discard anomalies (e.g. background tab pauses or debugger halts > 200ms)
     if (dt <= 0 || dt > 200) return;
 
-    this.frameTimes.push(dt);
-    if (this.frameTimes.length < this.windowSize) return;
+    this.frameTimes[this.frameCount] = dt;
+    this.frameSum += dt;
+    this.frameCount++;
+    if (this.frameCount < this.windowSize) return;
 
-    // Evaluate window
-    const sum = this.frameTimes.reduce((acc, t) => acc + t, 0);
-    const avgFrameTimeMs = sum / this.frameTimes.length;
-    this.frameTimes = []; // Reset window
+    // Evaluate window with zero heap allocations
+    const avgFrameTimeMs = this.frameSum / this.windowSize;
+    this.frameCount = 0;
+    this.frameSum = 0;
 
     if (!this.isAuto || this.currentTier === "off") return;
 

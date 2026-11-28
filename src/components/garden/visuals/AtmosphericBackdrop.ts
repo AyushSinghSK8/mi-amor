@@ -83,6 +83,11 @@ void main() {
   vec3 baseBackdrop = mix(deepIndigo, upperTwilight, vertGrad * 0.45);
   baseBackdrop = mix(baseBackdrop, midnightBlue, vignette * 0.55);
 
+  // Subtle ground-plane nocturnal coherence beneath the soil mound
+  float groundHorizon = smoothstep(-0.12, -0.58, screenCoord.y);
+  vec3 groundBounceTint = mix(vec3(0.032, 0.020, 0.036), uFlowerGlowColor * 0.22, 0.55);
+  baseBackdrop += groundBounceTint * (groundHorizon * 0.45);
+
   // 2. Spatial Flower Illumination Glow (Layer 1)
   // Soft, localized ambient light radiating gently behind the flower head
   vec2 flowerOffset = (vWorldPos.xy - uFlowerCenter);
@@ -124,7 +129,8 @@ void main() {
   if (uPointer.z > 0.001) {
     float pointerDist = length(vWorldPos.xy - uPointer.xy);
     float pointerHalo = exp(-pointerDist / 180.0) * uPointer.z * 0.045;
-    illuminatedBackdrop += vec3(0.08, 0.09, 0.14) * pointerHalo;
+    vec3 pointerTint = mix(vec3(0.08, 0.09, 0.14), uFlowerGlowColor * 0.52, 0.45);
+    illuminatedBackdrop += pointerTint * pointerHalo;
   }
 
   // 5. Interactive Touch Ripple Back-Illumination
@@ -137,12 +143,13 @@ void main() {
     float waveDist = length(vWorldPos.xy - r.xy);
     float waveFront = age * 180.0;
     float distDiff = waveDist - waveFront;
-    if (abs(distDiff) < 65.0) {
-      float env = exp(-(distDiff * distDiff) / 1200.0) * exp(-age * 1.1) * r.w;
-      rippleGlow += env * 0.035;
+    if (abs(distDiff) < 70.0) {
+      float env = exp(-(distDiff * distDiff) / 1450.0) * exp(-age * 1.15) * r.w;
+      rippleGlow += env * 0.032;
     }
   }
-  illuminatedBackdrop += vec3(0.08, 0.06, 0.10) * rippleGlow;
+  vec3 rippleTint = mix(vec3(0.08, 0.06, 0.10), uFlowerGlowColor * 0.42, 0.55);
+  illuminatedBackdrop += rippleTint * rippleGlow;
 
   gl_FragColor = vec4(illuminatedBackdrop, 1.0);
 }

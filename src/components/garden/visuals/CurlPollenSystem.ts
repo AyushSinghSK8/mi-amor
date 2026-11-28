@@ -34,6 +34,7 @@ export interface CurlPollenOptions {
   enableAdaptiveQuality?: boolean;
   dpr?: number;
   sceneMode?: "bouquet" | "garden";
+  onTierChange?: (tier: VisualQualityTier) => void;
 }
 
 export const GARDEN_PARTICLE_COUNTS: Record<VisualQualityTier, number> = {
@@ -53,6 +54,7 @@ export class CurlPollenSystem implements RippleSink {
   private profile: QualityProfile;
   private performanceTracker: AdaptivePerformanceTracker;
   private sceneMode: "bouquet" | "garden" = "bouquet";
+  private onTierChangeExternal?: (tier: VisualQualityTier) => void;
 
   // Maximum capacity allocated upfront for draw-range switching without buffer reallocation
   private readonly maxCapacity = 14000;
@@ -73,6 +75,7 @@ export class CurlPollenSystem implements RippleSink {
     this.group = new THREE.Group();
     this.group.name = "CurlPollenSystem";
     this.sceneMode = options?.sceneMode ?? "bouquet";
+    this.onTierChangeExternal = options?.onTierChange;
 
     this.performanceTracker = new AdaptivePerformanceTracker(options?.initialTier, {
       isAuto: options?.enableAdaptiveQuality ?? true,
@@ -286,9 +289,13 @@ export class CurlPollenSystem implements RippleSink {
    * Dynamically alters quality tier without tearing down the WebGL buffer.
    */
   public setQualityTier(tier: VisualQualityTier, manual = false): void {
+    const prevTier = this.activeTier;
     this.activeTier = tier;
     this.profile = QUALITY_PROFILES[tier];
     this.performanceTracker.setTier(tier, manual);
+    if (prevTier !== tier) {
+      this.onTierChangeExternal?.(tier);
+    }
 
     if (tier === "off") {
       this.group.visible = false;

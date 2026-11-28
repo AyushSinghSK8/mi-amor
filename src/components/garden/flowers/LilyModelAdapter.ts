@@ -443,6 +443,16 @@ export class LilyModelAdapter implements FlowerModel {
     return { x: 0, y: -29.6, z: 0 };
   }
 
+  getHeadPositionInto(out: { x: number; y: number; z: number }): void {
+    if (this.engine) {
+      this.engine.getHeadPositionInto(out);
+    } else {
+      out.x = 0;
+      out.y = -29.6;
+      out.z = 0;
+    }
+  }
+
   dispose(): void {
     if (this.engine) {
       this.engine.dispose();

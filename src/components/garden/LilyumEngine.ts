@@ -491,6 +491,11 @@ export class LilyumEngine {
         0.015 *
         organicHarmonicSway(t, profile.baseFrequency * 0.85, profile.phaseOffset);
 
+      // Directional key light in camera space (soft top-left illumination: Lx = -0.45, Ly = 0.85, Lz = 0.25)
+      const keyLx = -0.45;
+      const keyLy = 0.85;
+      const keyLz = 0.25;
+
       const petals = lilyumData.petals;
       let pIdxPetal = 0;
       for (const p of petals) {
@@ -528,19 +533,41 @@ export class LilyumEngine {
           const Zp = -X * sp + Z * cp;
           const sy = Y * ct - Zp * st;
 
-          // Depth shading
-          const shade =
-            0.55 + 0.45 * Math.min(1, Math.max(0, (Zp / p.L) * 0.8 + 0.5));
+          // Directional key lighting: aligns with top-left key light
+          const ptDist = Math.max(1.0, Math.hypot(Xp, sy, Zp));
+          const dotL = (Xp * keyLx + sy * keyLy + Zp * keyLz) / ptDist;
+          const dirLight = 0.82 + 0.28 * Math.min(1.0, Math.max(-0.4, dotL));
+
+          // Depth shading (ambient depth)
+          const depthShade =
+            0.60 + 0.40 * Math.min(1, Math.max(0, (Zp / p.L) * 0.8 + 0.5));
+          const shade = dirLight * depthShade;
 
           // Base color with green sepal tinting during early reveal
-          const origR = p.base[i][0];
-          const origG = p.base[i][1];
-          const origB = p.base[i][2];
+          let origR = p.base[i][0];
+          let origG = p.base[i][1];
+          let origB = p.base[i][2];
+
+          // Luminous celadon / pistachio nectar glow in deep throat (pu < 0.28)
+          if (pu < 0.28) {
+            const throatWarmth = Math.pow(1.0 - pu / 0.28, 1.4) * e;
+            origR = lerp(origR, 175, throatWarmth * 0.55);
+            origG = lerp(origG, 225, throatWarmth * 0.45);
+            origB = lerp(origB, 130, throatWarmth * 0.60);
+          }
+
+          // Petal midrib glistening glint (raised central ridge along pv ~ 0)
+          const midribGlint =
+            Math.exp(-pv * pv * 18.0) * (0.20 + 0.80 * pu) * Math.max(0, dotL + 0.25);
+          // Reflexed margin / tip highlight (pu > 0.65)
+          const tipGlint =
+            pu > 0.65 ? Math.pow((pu - 0.65) / 0.35, 1.8) * (1.0 - 0.35 * pv * pv) * 0.25 : 0;
+          const highlightBoost = (midribGlint * 0.22 + tipGlint) * 52.0;
 
           const tint = (1 - e) * Math.min(1, Math.max(0, pu * 1.3)) * 0.6;
-          const rCol = (origR * (1 - tint) + 135 * tint) * shade;
-          const gCol = (origG * (1 - tint) + 205 * tint) * shade;
-          const bCol = (origB * (1 - tint) + 125 * tint) * shade;
+          const rCol = Math.min(255, (origR * (1 - tint) + 135 * tint) * shade + highlightBoost);
+          const gCol = Math.min(255, (origG * (1 - tint) + 205 * tint) * shade + highlightBoost);
+          const bCol = Math.min(255, (origB * (1 - tint) + 125 * tint) * shade + highlightBoost * 0.95);
 
           const screenX = hx + Xp + sway_t * sy;
           const screenY = hy - sy;
@@ -580,7 +607,12 @@ export class LilyumEngine {
             const Zp = -X * sp + Z * cp;
             const sy = Y * ct - Zp * st;
 
-            addPoint(hx + Xp, hy - sy, Zp + 5, 245, 235, 200);
+            // Filament color gradient: celadon base -> warm luminous ivory tip
+            const filR = lerp(205, 255, u);
+            const filG = lerp(230, 250, u);
+            const filB = lerp(175, 215, u);
+
+            addPoint(hx + Xp, hy - sy, Zp + 5, filR, filG, filB);
           }
 
           // B. Pollen Anther (35 particles)
@@ -598,14 +630,19 @@ export class LilyumEngine {
             const anX = sdat.an[j][0] * 5 * this.S;
             const anY = sdat.an[j][1] * 5 * this.S;
 
-            const acNoise = 0.8 + 0.4 * Math.abs(Math.sin(j * 17.3));
+            const aYpos = tsy - anY * 0.7;
+            const anDist = Math.max(1.0, Math.hypot(txp + anX * 1.6, aYpos, tzp));
+            const anDot = ((txp + anX * 1.6) * keyLx + aYpos * keyLy + tzp * keyLz) / anDist;
+            const anLight = 0.88 + 0.28 * Math.min(1.0, Math.max(-0.3, anDot));
+
+            const acNoise = 0.85 + 0.35 * Math.abs(Math.sin(j * 17.3));
             addPoint(
               hx + txp + anX * 1.6,
               hy - tsy + anY * 0.7,
               tzp + 6,
-              255 * acNoise,
-              150 * acNoise,
-              40 * acNoise,
+              Math.min(255, 255 * acNoise * anLight),
+              Math.min(255, 168 * acNoise * anLight),
+              Math.min(255, 38 * acNoise * anLight),
             );
           }
         }

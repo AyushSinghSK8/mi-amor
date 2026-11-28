@@ -444,6 +444,11 @@ export class TulipModel implements FlowerModel {
         0.024 *
         organicHarmonicSway(t, profile.baseFrequency * 0.85, profile.phaseOffset);
 
+      // Soft top-left key light in camera space (Lx = -0.45, Ly = 0.85, Lz = 0.25)
+      const keyLx = -0.45;
+      const keyLy = 0.85;
+      const keyLz = 0.25;
+
       // 4A. Internal Stamens and Pistil
       if (e > 0.25) {
         const stamenE = smooth((e - 0.25) / 0.5);
@@ -463,7 +468,18 @@ export class TulipModel implements FlowerModel {
           const sy = py * ct - zp * st;
           const sz = py * st + zp * ct;
 
-          addPoint(hx + xp + swayT * sy, hy - sy, sz, 245, 215, 60);
+          const pDist = Math.max(1.0, Math.hypot(xp, sy, sz));
+          const pDot = (xp * keyLx + sy * keyLy + sz * keyLz) / pDist;
+          const pLight = 0.85 + 0.28 * Math.min(1.0, Math.max(-0.3, pDot));
+
+          addPoint(
+            hx + xp + swayT * sy,
+            hy - sy,
+            sz,
+            Math.min(255, 255 * pLight),
+            Math.min(255, 225 * pLight),
+            Math.min(255, 60 * pLight)
+          );
         }
 
         // 6 Dark violet/amber anthers around pistil
@@ -479,7 +495,19 @@ export class TulipModel implements FlowerModel {
             const zp = -sx * sp + sz * cp;
             const sy = anH * ct - zp * st;
             const asz = anH * st + zp * ct;
-            addPoint(hx + xp + swayT * sy, hy - sy, asz, 140, 45, 95);
+
+            const aDist = Math.max(1.0, Math.hypot(xp, sy, asz));
+            const aDot = (xp * keyLx + sy * keyLy + asz * keyLz) / aDist;
+            const aLight = 0.88 + 0.25 * Math.min(1.0, Math.max(-0.3, aDot));
+
+            addPoint(
+              hx + xp + swayT * sy,
+              hy - sy,
+              asz,
+              Math.min(255, 165 * aLight),
+              Math.min(255, 48 * aLight),
+              Math.min(255, 105 * aLight)
+            );
           }
         }
       }
@@ -536,7 +564,15 @@ export class TulipModel implements FlowerModel {
             const sy = yLocal * ct - zp * st;
             const sz = yLocal * st + zp * ct;
 
-            const shade = 0.65 + 0.35 * Math.min(1, Math.max(0, (sz / currentL) * 0.7 + 0.5));
+            // Directional key lighting on chalice tepals
+            const ptDist = Math.max(1.0, Math.hypot(xp, sy, sz));
+            const dotL = (xp * keyLx + sy * keyLy + sz * keyLz) / ptDist;
+            const dirLight = 0.84 + 0.26 * Math.min(1.0, Math.max(-0.4, dotL));
+
+            // Layering contrast: outer tepals catch direct key light; inner tepals have warm internal depth
+            const layerLight = tp.isOuter ? 1.04 : 0.94;
+            const depthShade = 0.65 + 0.35 * Math.min(1, Math.max(0, (sz / currentL) * 0.7 + 0.5));
+            const shade = dirLight * depthShade * layerLight;
 
             // Royal magenta, sunset violet, and golden flame gradient:
             // Base flame: golden amber
@@ -545,12 +581,21 @@ export class TulipModel implements FlowerModel {
             const baseFlame = Math.max(0, 1.0 - u * 3.0);
             const tipViolet = Math.pow(u, 1.4);
 
-            const rCol =
+            // Satin sheen along the convex waxy midrib spine (v ~ 0)
+            const satinSheen =
+              Math.exp(-v * v * 12.0) * (0.25 + 0.75 * u) * Math.max(0, dotL + 0.25) * 0.24;
+
+            let rCol =
               (lerp(215, 255, baseFlame) * (1 - tipViolet * 0.3) + 180 * tipViolet * 0.3) * shade;
-            const gCol =
+            let gCol =
               (lerp(45, 195, baseFlame) * (1 - tipViolet * 0.6) + 30 * tipViolet * 0.6) * shade;
-            const bCol =
+            let bCol =
               (lerp(120, 50, baseFlame) * (1 - tipViolet) + 215 * tipViolet) * shade;
+
+            const sheenBoost = satinSheen * 50.0;
+            rCol = Math.min(255, rCol + sheenBoost * 0.85);
+            gCol = Math.min(255, gCol + sheenBoost * 0.45);
+            bCol = Math.min(255, bCol + sheenBoost * 0.95);
 
             const screenX = hx + xp + swayT * sy;
             const screenY = hy - sy;

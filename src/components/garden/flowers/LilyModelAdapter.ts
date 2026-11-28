@@ -240,6 +240,10 @@ export class LilyModelAdapter implements FlowerModel {
     }
 
     // 3. Blooming Lily Petals (6 recurved petals in true 3D)
+    const keyLx = -0.45;
+    const keyLy = 0.85;
+    const keyLz = 0.25;
+
     const petals = lilyumData.petals;
     for (const p of petals) {
       const Ls = p.L * this.bloomScale;
@@ -268,11 +272,37 @@ export class LilyModelAdapter implements FlowerModel {
         const sy = Y * ct - Zp * st;
         const sz = Y * st + Zp * ct;
 
-        const shade =
-          0.55 + 0.45 * Math.min(1, Math.max(0, (sz / Ls) * 0.8 + 0.5));
-        const rCol = p.base[i][0] * shade;
-        const gCol = p.base[i][1] * shade;
-        const bCol = p.base[i][2] * shade;
+        // Directional key lighting: aligns with top-left key light
+        const ptDist = Math.max(1.0, Math.hypot(Xp, sy, sz));
+        const dotL = (Xp * keyLx + sy * keyLy + sz * keyLz) / ptDist;
+        const dirLight = 0.82 + 0.28 * Math.min(1.0, Math.max(-0.4, dotL));
+
+        const depthShade =
+          0.60 + 0.40 * Math.min(1, Math.max(0, (sz / Ls) * 0.8 + 0.5));
+        const shade = dirLight * depthShade;
+
+        let origR = p.base[i][0];
+        let origG = p.base[i][1];
+        let origB = p.base[i][2];
+
+        // Luminous celadon / pistachio nectar glow in deep throat (pu < 0.28)
+        if (pu < 0.28) {
+          const throatWarmth = Math.pow(1.0 - pu / 0.28, 1.4);
+          origR = lerp(origR, 175, throatWarmth * 0.55);
+          origG = lerp(origG, 225, throatWarmth * 0.45);
+          origB = lerp(origB, 130, throatWarmth * 0.60);
+        }
+
+        // Petal midrib glistening glint (raised central ridge along pv ~ 0)
+        const midribGlint =
+          Math.exp(-pv * pv * 18.0) * (0.20 + 0.80 * pu) * Math.max(0, dotL + 0.25);
+        const tipGlint =
+          pu > 0.65 ? Math.pow((pu - 0.65) / 0.35, 1.8) * (1.0 - 0.35 * pv * pv) * 0.25 : 0;
+        const highlightBoost = (midribGlint * 0.22 + tipGlint) * 52.0;
+
+        const rCol = Math.min(255, origR * shade + highlightBoost);
+        const gCol = Math.min(255, origG * shade + highlightBoost);
+        const bCol = Math.min(255, origB * shade + highlightBoost * 0.95);
 
         const screenX = hx + Xp;
         const screenY = hy - sy;
@@ -305,7 +335,12 @@ export class LilyModelAdapter implements FlowerModel {
         const sy = Y * ct - Zp * st;
         const sz = Y * st + Zp * ct;
 
-        addPoint(hx + Xp, hy - sy, sz, 245, 235, 200);
+        // Filament color gradient: celadon base -> warm luminous ivory tip
+        const filR = lerp(205, 255, u);
+        const filG = lerp(230, 250, u);
+        const filB = lerp(175, 215, u);
+
+        addPoint(hx + Xp, hy - sy, sz, filR, filG, filB);
       }
 
       // Filament tip in local coordinates
@@ -323,7 +358,6 @@ export class LilyModelAdapter implements FlowerModel {
       for (let j = 0; j < sdat.an.length; j++) {
         const anTan = sdat.an[j][0] * 3.6 * this.S * this.bloomScale;
         const anNorm = sdat.an[j][1] * 2.2 * this.S * this.bloomScale;
-        const acNoise = 0.8 + 0.4 * Math.abs(Math.sin(j * 17.3));
 
         const aX = tx + anTan * tanX + anNorm * Math.cos(ph) * 0.4;
         const aZ = tz + anTan * tanZ + anNorm * Math.sin(ph) * 0.4;
@@ -334,13 +368,19 @@ export class LilyModelAdapter implements FlowerModel {
         const asy = aY * ct - aZp * st;
         const asz = aY * st + aZp * ct;
 
+        const anDist = Math.max(1.0, Math.hypot(aXp, asy, asz));
+        const anDot = (aXp * keyLx + asy * keyLy + asz * keyLz) / anDist;
+        const anLight = 0.88 + 0.28 * Math.min(1.0, Math.max(-0.3, anDot));
+
+        const acNoise = 0.85 + 0.35 * Math.abs(Math.sin(j * 17.3));
+
         addPoint(
           hx + aXp,
           hy - asy,
           asz,
-          255 * acNoise,
-          150 * acNoise,
-          40 * acNoise,
+          Math.min(255, 255 * acNoise * anLight),
+          Math.min(255, 168 * acNoise * anLight),
+          Math.min(255, 38 * acNoise * anLight),
         );
       }
     }

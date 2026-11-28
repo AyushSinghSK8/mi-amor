@@ -30,6 +30,7 @@ import {
   serializeCatalog,
   deserializeCatalog,
   deserializeComposition,
+  serializeComposition,
   SerializedCompositionConfig,
   registerCustomCompositions,
   resetToDefaultCompositions,
@@ -37,11 +38,22 @@ import {
   LiveKitBouquetMode,
   getStoredLiveKitActivation,
   setStoredLiveKitActivation,
-  getStoredBouquetCatalog,
-  setStoredBouquetCatalog,
   BOUQUET_CATALOG_STORAGE_KEY,
   BOUQUET_DIRTY_STORAGE_KEY,
 } from "./bouquetCompositions";
+import {
+  getOfficialCatalog,
+  validateBouquetCatalog,
+  importOfficialCatalog,
+  saveOfficialCatalogToProject,
+  hasPersonalOverride,
+  setPersonalOverride,
+  resetPersonalOverride,
+  resetAllPersonalOverrides,
+  resolveActiveCatalog,
+  resolveBouquetComposition,
+} from "@/lib/bouquet/bouquetCatalogManager";
+import { FlowerType } from "./types";
 import { SharedBouquetComposer } from "./Bouquet";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -146,6 +158,14 @@ export const BouquetPreviewStudio: React.FC = () => {
   const mobileMoreButtonRef = useRef<HTMLButtonElement | null>(null);
   const desktopResetMenuRef = useRef<HTMLDivElement | null>(null);
   const desktopResetButtonRef = useRef<HTMLButtonElement | null>(null);
+
+  // ── 3E. Admin Authentication & Authoring State ──
+  const [isAdmin, setIsAdmin] = useState<boolean>(false);
+  const [isPasscodeConfigured, setIsPasscodeConfigured] = useState<boolean>(false);
+  const [isAdminModalOpen, setIsAdminModalOpen] = useState<boolean>(false);
+  const [adminPasscode, setAdminPasscode] = useState<string>("");
+  const [adminError, setAdminError] = useState<string | null>(null);
+  const [isAuthenticating, setIsAuthenticating] = useState<boolean>(false);
 
   // History stack per arrangement session: stores snapshot of active composition
   const historyRef = useRef<Record<BouquetCompositionId, BouquetCompositionConfig[]>>({
@@ -341,7 +361,8 @@ export const BouquetPreviewStudio: React.FC = () => {
     if (!composerRef.current) return;
     const tc = transformControlsRef.current;
 
-    if (index === null) {
+    // Detach gizmo when no slot is selected or when in recipient mode (!isAdmin)
+    if (index === null || !isAdmin) {
       tc?.detach();
     } else {
       const slots = composerRef.current.getSlots();
@@ -354,7 +375,14 @@ export const BouquetPreviewStudio: React.FC = () => {
 
     // Automatically apply flower visibility mode for the newly selected bloom
     composerRef.current.applyFlowerVisibilityMode(visibilityModeRef.current, index);
-  }, []);
+  }, [isAdmin]);
+
+  // Ensure 3D transform gizmo is immediately detached when not in Admin mode
+  useEffect(() => {
+    if (!isAdmin && transformControlsRef.current) {
+      transformControlsRef.current.detach();
+    }
+  }, [isAdmin]);
 
   // Set Flower Visibility Mode handler
   const handleSetVisibilityMode = useCallback((mode: FlowerVisibilityMode) => {
@@ -377,7 +405,84 @@ export const BouquetPreviewStudio: React.FC = () => {
 
   // ── 6. Persistence: Load and Save Handlers ──
 
-  // Initial catalog load (API -> localStorage fallback -> Bundled default)
+  // Check Admin session on mount
+  useEffect(() => {
+    let isMounted = true;
+    async function checkAdminSession() {
+      try {
+        const res = await fetch("/api/auth/admin", { credentials: "same-origin" });
+        if (res.ok && isMounted) {
+          const data = await res.json();
+          setIsAdmin(Boolean(data.isAdmin));
+          setIsPasscodeConfigured(Boolean(data.isConfigured));
+        }
+      } catch {
+        // Fallback
+      }
+    }
+    checkAdminSession();
+    return () => {
+      isMounted = false;
+    };
+  }, []);
+
+  const handleAdminLogin = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!adminPasscode.trim()) {
+      setAdminError("Passcode is required.");
+      return;
+    }
+    setIsAuthenticating(true);
+    setAdminError(null);
+    try {
+      const res = await fetch("/api/auth/admin", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ passcode: adminPasscode.trim() }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setIsAdmin(true);
+        setIsPasscodeConfigured(true);
+        setIsAdminModalOpen(false);
+        setAdminPasscode("");
+        // In admin mode, load official designs for authoring
+        const official = resolveActiveCatalog("admin");
+        setCatalog(official);
+        if (composerRef.current) {
+          composerRef.current.setComposition(official[selectedIdRef.current]);
+          composerRef.current.applyFlowerVisibilityMode(visibilityModeRef.current, selectedSlotIndexRef.current);
+        }
+        showNotification("Admin mode unlocked. Official catalogue authoring active.", "success");
+      } else {
+        setAdminError(data.error || "Invalid passcode.");
+      }
+    } catch (err) {
+      setAdminError(err instanceof Error ? err.message : "Authentication failed.");
+    } finally {
+      setIsAuthenticating(false);
+    }
+  };
+
+  const handleAdminLogout = async () => {
+    try {
+      await fetch("/api/auth/admin", { method: "DELETE", credentials: "same-origin" });
+      setIsAdmin(false);
+      // In recipient mode, load personal customizations
+      const personal = resolveActiveCatalog("personal");
+      setCatalog(personal);
+      if (composerRef.current) {
+        composerRef.current.setComposition(personal[selectedIdRef.current]);
+        composerRef.current.applyFlowerVisibilityMode(visibilityModeRef.current, selectedSlotIndexRef.current);
+      }
+      showNotification("Logged out of Admin mode. Recipient mode active.", "info");
+    } catch {
+      // Ignore
+    }
+  };
+
+  // Initial catalog load (API -> getOfficialCatalog fallback -> Bundled default)
   useEffect(() => {
     let isMounted = true;
 
@@ -393,58 +498,35 @@ export const BouquetPreviewStudio: React.FC = () => {
       }
 
       let loadedCatalog: SerializedBouquetCatalog | null = null;
-      let source = "default";
 
-      // 1. Inspect localStorage for existing saved custom arrangements
-      const localData = getStoredBouquetCatalog();
-      const localTimestamp = localData?.lastModified ? new Date(localData.lastModified).getTime() : 0;
-
-      // 2. Query project API
+      // 1. Query project API for official catalogue
       try {
         const res = await fetch("/api/bouquet-compositions", { cache: "no-store" });
         if (res.ok) {
           const data = await res.json();
           if (data?.catalog?.compositions) {
-            const apiTimestamp = data.catalog.lastModified ? new Date(data.catalog.lastModified).getTime() : 0;
-            // If disk has newer data or if localData is absent, prioritize disk
-            if (data.source === "disk" && apiTimestamp >= localTimestamp) {
-              loadedCatalog = data.catalog;
-              source = "disk";
-            } else if (localData && localTimestamp > 0) {
-              loadedCatalog = localData;
-              source = "localStorage";
-            } else {
-              loadedCatalog = data.catalog;
-              source = data.source;
-            }
-
-            // Backfill localStorage with authoritative server data if loaded from API
-            if (loadedCatalog === data.catalog) {
-              setStoredBouquetCatalog(data.catalog);
-              if (data.activeLiveKit?.mode) {
-                setStoredLiveKitActivation(data.activeLiveKit);
-                setLiveKitMode(data.activeLiveKit.mode);
-                if (data.activeLiveKit.selectedId) {
-                  setActiveLiveKitId(data.activeLiveKit.selectedId);
-                }
+            loadedCatalog = data.catalog;
+            if (data.activeLiveKit?.mode) {
+              setStoredLiveKitActivation(data.activeLiveKit);
+              setLiveKitMode(data.activeLiveKit.mode);
+              if (data.activeLiveKit.selectedId) {
+                setActiveLiveKitId(data.activeLiveKit.selectedId);
               }
             }
           }
         }
       } catch {
-        if (localData) {
-          loadedCatalog = localData;
-          source = "localStorage";
-        }
+        // Fallback to official catalog
       }
 
-      if (!loadedCatalog && localData) {
-        loadedCatalog = localData;
-        source = "localStorage";
+      if (!loadedCatalog) {
+        loadedCatalog = getOfficialCatalog();
       }
 
       if (loadedCatalog?.compositions && isMounted) {
-        const deserialized = deserializeCatalog(loadedCatalog);
+        // In personal/recipient mode, resolve personal overrides on top of official baseline
+        // In admin mode, load official designs for authoring
+        const deserialized = resolveActiveCatalog(isAdmin ? "admin" : "personal");
         setCatalog(deserialized);
         registerCustomCompositions(deserialized);
 
@@ -460,9 +542,6 @@ export const BouquetPreviewStudio: React.FC = () => {
           }
         }
         updateUndoRedoState(selectedIdRef.current);
-        if (source === "localStorage") {
-          showNotification("Restored saved arrangements from browser storage.", "info");
-        }
         return;
       }
 
@@ -479,42 +558,49 @@ export const BouquetPreviewStudio: React.FC = () => {
     return () => {
       isMounted = false;
     };
-  }, [showNotification, updateUndoRedoState]);
+  }, [isAdmin, showNotification, updateUndoRedoState]);
 
-  // Save arrangements persistently (writes to project JSON via API & syncs to localStorage)
+  // Dual-mode persistence:
+  // - Admin Mode: Validates and writes official catalog to project via API with on-disk backup
+  // - Recipient Mode: Saves personal bouquet customization locally via setPersonalOverride()
   const handleSave = useCallback(async () => {
     setIsSaving(true);
     try {
-      const serialized = serializeCatalog(catalog);
+      if (isAdmin) {
+        const serialized = serializeCatalog(catalog);
+        const validation = validateBouquetCatalog(serialized);
+        if (!validation.isValid) {
+          showNotification(`Validation failed: ${validation.errors[0]}`, "warning");
+          setIsSaving(false);
+          return;
+        }
 
-      // Persist to authoritative localStorage
-      setStoredBouquetCatalog(serialized);
-      registerCustomCompositions(catalog);
+        registerCustomCompositions(catalog);
 
-      const res = await fetch("/api/bouquet-compositions", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(serialized),
-      });
+        const saveRes = await saveOfficialCatalogToProject(serialized);
+        setHasUnsavedChanges(false);
 
-      const result = await res.json();
-      setHasUnsavedChanges(false);
-
-      if (result?.savedToDisk) {
-        showNotification("Arrangements saved to project file (src/data/bouquetCompositions.json) and browser storage!", "success");
+        if (saveRes.savedToDisk) {
+          showNotification("Official arrangements saved to project file (src/data/bouquetCompositions.json) and on-disk backup updated!", "success");
+        } else {
+          showNotification(saveRes.message || "Official arrangements saved successfully!", "success");
+        }
       } else {
-        showNotification(result?.message || "Arrangements saved successfully!", "success");
+        // Recipient mode: save personal customizations locally without affecting official baseline
+        const activeComp = catalog[selectedId];
+        if (activeComp) {
+          const serializedComp = serializeComposition(activeComp);
+          setPersonalOverride(selectedId, serializedComp);
+          setHasUnsavedChanges(false);
+          showNotification(`Personal bouquet customization for "${activeComp.title}" saved on this device!`, "success");
+        }
       }
     } catch (err) {
-      const serialized = serializeCatalog(catalog);
-      setStoredBouquetCatalog(serialized);
-      registerCustomCompositions(catalog);
-      setHasUnsavedChanges(false);
-      showNotification(`Saved to browser storage backup (${err instanceof Error ? err.message : "Disk write unavailable"})`, "warning");
+      showNotification(`Save error: ${err instanceof Error ? err.message : "Save failed"}`, "warning");
     } finally {
       setIsSaving(false);
     }
-  }, [catalog, showNotification]);
+  }, [catalog, isAdmin, selectedId, showNotification]);
   // ── LiveKit Activation Handlers ──
 
   // Option A: Connect Selected Bouquet to LiveKit
@@ -532,7 +618,7 @@ export const BouquetPreviewStudio: React.FC = () => {
         selectedId,
         lastActivated: new Date().toISOString(),
       });
-      setStoredBouquetCatalog(serialized);
+      importOfficialCatalog(serialized);
 
       // Update in-memory registry
       registerCustomCompositions(catalog);
@@ -582,7 +668,7 @@ export const BouquetPreviewStudio: React.FC = () => {
         mode: "all",
         lastActivated: new Date().toISOString(),
       });
-      setStoredBouquetCatalog(serialized);
+      importOfficialCatalog(serialized);
 
       // Update in-memory registry
       registerCustomCompositions(catalog);
@@ -656,7 +742,14 @@ export const BouquetPreviewStudio: React.FC = () => {
 
         // Case A: Full Catalog Export ({ version: "...", compositions: { ... } })
         if (parsed?.compositions && typeof parsed.compositions === "object") {
-          const deserialized = deserializeCatalog(parsed as SerializedBouquetCatalog);
+          const validation = validateBouquetCatalog(parsed);
+          if (!validation.isValid) {
+            showNotification(`Import rejected: ${validation.errors.join("; ")}`, "warning");
+            return;
+          }
+
+          const validated = validation.catalog!;
+          const deserialized = deserializeCatalog(validated);
           setCatalog(deserialized);
           registerCustomCompositions(deserialized);
 
@@ -666,13 +759,12 @@ export const BouquetPreviewStudio: React.FC = () => {
           }
 
           setHasUnsavedChanges(true);
-          if (typeof window !== "undefined") {
-            localStorage.setItem(LOCAL_STORAGE_DIRTY_KEY, JSON.stringify(serializeCatalog(deserialized)));
-          }
-
           pushHistorySnapshot(selectedId, deserialized[selectedId] || deserialized.lily_rose);
           const count = Object.keys(deserialized).length;
-          showNotification(`Imported all ${count} bouquet arrangements successfully! Click Save to persist.`, "success");
+          showNotification(
+            `Imported all ${count} bouquet arrangements for preview! Click "Save" to commit to project file (src/data/bouquetCompositions.json).`,
+            "success"
+          );
           return;
         }
 
@@ -792,11 +884,11 @@ export const BouquetPreviewStudio: React.FC = () => {
     showNotification("Redo applied.", "info");
   }, [selectedId, showNotification, updateUndoRedoState]);
 
-  // Reset selected flower to default canonical template
+  // Reset selected flower to official design (recipient) or default canonical template (admin)
   const handleResetFlower = () => {
     const currentSlotIdx = selectedSlotIndexRef.current;
     if (currentSlotIdx === null) return;
-    const defaultComp = BOUQUET_COMPOSITIONS[selectedId];
+    const defaultComp = isAdmin ? BOUQUET_COMPOSITIONS[selectedId] : resolveBouquetComposition(selectedId, "admin");
     const defaultSlot = defaultComp?.slots.find((s) => s.index === currentSlotIdx);
     if (!defaultSlot) return;
 
@@ -804,6 +896,7 @@ export const BouquetPreviewStudio: React.FC = () => {
       if (s.index !== currentSlotIdx) return s;
       return {
         ...s,
+        species: defaultSlot.species,
         position: defaultSlot.position.clone(),
         rotation: defaultSlot.rotation.clone(),
         relativeScale: defaultSlot.relativeScale,
@@ -819,21 +912,72 @@ export const BouquetPreviewStudio: React.FC = () => {
     setCatalog((prev) => ({ ...prev, [selectedId]: updatedComp }));
 
     if (composerRef.current) {
-      composerRef.current.updateSlotTransform(currentSlotIdx, {
-        position: defaultSlot.position,
-        rotation: defaultSlot.rotation,
-        relativeScale: defaultSlot.relativeScale,
-        stemLengthFactor: defaultSlot.stemLengthFactor,
-      });
+      composerRef.current.setComposition(updatedComp);
+      composerRef.current.applyFlowerVisibilityMode(visibilityModeRef.current, currentSlotIdx);
     }
+    selectSlot(currentSlotIdx);
 
     pushHistorySnapshot(selectedId, updatedComp);
-    setHasUnsavedChanges(true);
-    showNotification(`Reset Slot ${currentSlotIdx} to florist default.`, "info");
+
+    if (!isAdmin) {
+      if (hasPersonalOverride(selectedId)) {
+        // If an override was active on this device, update it or remove if all slots match official
+        const officialComp = resolveBouquetComposition(selectedId, "admin");
+        const allMatchOfficial = updatedComp.slots.every((s, i) => {
+          const offSlot = officialComp.slots[i];
+          return (
+            s.species === offSlot.species &&
+            Math.abs(s.position.x - offSlot.position.x) < 0.001 &&
+            Math.abs(s.position.y - offSlot.position.y) < 0.001 &&
+            Math.abs(s.position.z - offSlot.position.z) < 0.001
+          );
+        });
+
+        if (allMatchOfficial) {
+          resetPersonalOverride(selectedId);
+        } else {
+          setPersonalOverride(selectedId, serializeComposition(updatedComp));
+        }
+        setHasUnsavedChanges(false);
+      } else {
+        setHasUnsavedChanges(true);
+      }
+      showNotification(`Reset Flower ${currentSlotIdx + 1} to official design.`, "info");
+    } else {
+      setHasUnsavedChanges(true);
+      showNotification(`Reset Slot ${currentSlotIdx} to florist default.`, "info");
+    }
   };
 
-  // Reset entire current arrangement to default canonical template
+  // Reset entire current arrangement to official design (recipient) or default canonical template (admin)
   const handleResetCombination = () => {
+    if (!isAdmin) {
+      resetPersonalOverride(selectedId);
+      const officialComp = resolveBouquetComposition(selectedId, "admin");
+      const restoredComp: BouquetCompositionConfig = {
+        ...officialComp,
+        slots: officialComp.slots.map((s) => ({
+          ...s,
+          position: s.position.clone(),
+          rotation: s.rotation.clone(),
+          stemBase: s.stemBase.clone(),
+        })),
+      };
+
+      setCatalog((prev) => ({ ...prev, [selectedId]: restoredComp }));
+
+      if (composerRef.current) {
+        composerRef.current.setComposition(restoredComp);
+        composerRef.current.applyFlowerVisibilityMode(visibilityModeRef.current, selectedSlotIndexRef.current);
+      }
+      selectSlot(selectedSlotIndexRef.current);
+
+      pushHistorySnapshot(selectedId, restoredComp);
+      setHasUnsavedChanges(false);
+      showNotification(`Reset "${officialComp.title}" to its official design.`, "info");
+      return;
+    }
+
     const defaultComp = BOUQUET_COMPOSITIONS[selectedId];
     if (!defaultComp) return;
 
@@ -861,6 +1005,29 @@ export const BouquetPreviewStudio: React.FC = () => {
 
   // Reset all 10 arrangements with explicit confirmation
   const handleConfirmResetAll = () => {
+    if (!isAdmin) {
+      resetAllPersonalOverrides();
+      const official = resolveActiveCatalog("admin");
+      setCatalog(official);
+
+      if (composerRef.current) {
+        composerRef.current.setComposition(official[selectedId]);
+        composerRef.current.applyFlowerVisibilityMode(visibilityModeRef.current, selectedSlotIndexRef.current);
+      }
+      selectSlot(selectedSlotIndexRef.current);
+
+      for (const id of ALL_COMPOSITION_IDS) {
+        historyRef.current[id] = [cloneComposition(official[id])];
+        historyIndexRef.current[id] = 0;
+      }
+
+      setHasUnsavedChanges(false);
+      setShowResetAllModal(false);
+      updateUndoRedoState(selectedId);
+      showNotification("Reset all bouquets to official designs.", "info");
+      return;
+    }
+
     resetToDefaultCompositions();
     const restored = { ...BOUQUET_COMPOSITIONS };
     setCatalog(restored);
@@ -892,6 +1059,7 @@ export const BouquetPreviewStudio: React.FC = () => {
     (
       slotIndex: number,
       updates: {
+        species?: FlowerType;
         position?: THREE.Vector3;
         rotation?: THREE.Euler;
         relativeScale?: number;
@@ -907,6 +1075,7 @@ export const BouquetPreviewStudio: React.FC = () => {
         if (s.index !== slotIndex) return s;
         return {
           ...s,
+          species: updates.species || s.species,
           position: updates.position ? updates.position.clone() : s.position,
           rotation: updates.rotation ? updates.rotation.clone() : s.rotation,
           relativeScale: updates.relativeScale !== undefined ? updates.relativeScale : s.relativeScale,
@@ -926,14 +1095,20 @@ export const BouquetPreviewStudio: React.FC = () => {
 
       setCatalog((prev) => ({ ...prev, [activeId]: updatedComp }));
 
-      // Fast in-place Three.js matrix update
+      // Fast in-place Three.js matrix update or rebuild if flower species changed
       if (composerRef.current) {
-        composerRef.current.updateSlotTransform(slotIndex, updates);
+        if (updates.species) {
+          composerRef.current.setComposition(updatedComp);
+          composerRef.current.applyFlowerVisibilityMode(visibilityModeRef.current, slotIndex);
+          selectSlot(slotIndex);
+        } else {
+          composerRef.current.updateSlotTransform(slotIndex, updates);
+        }
       }
 
       setHasUnsavedChanges(true);
     },
-    [pushHistorySnapshot]
+    [pushHistorySnapshot, selectSlot]
   );
 
   // ── Touch Nudge Step Helpers for Mobile & Tablet ──
@@ -979,7 +1154,7 @@ export const BouquetPreviewStudio: React.FC = () => {
   // ── Open Standalone 3D Viewer with Draft Auto-Save ──
   const handleOpenViewer = useCallback(() => {
     const serialized = serializeCatalog(catalog);
-    setStoredBouquetCatalog(serialized);
+    importOfficialCatalog(serialized);
     registerCustomCompositions(catalog);
 
     if (hasUnsavedChanges) {
@@ -987,7 +1162,7 @@ export const BouquetPreviewStudio: React.FC = () => {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(serialized),
-      }).catch(() => {});
+      }).catch(() => { });
       setHasUnsavedChanges(false);
     }
 
@@ -1012,7 +1187,7 @@ export const BouquetPreviewStudio: React.FC = () => {
       }
     }
 
-    if (!showCollisionBounds) return;
+    if (!showCollisionBounds || !isAdmin) return;
 
     for (const slot of activeComp.slots) {
       const prof = SPECIES_BOUNDING_PROFILES[slot.species];
@@ -1024,12 +1199,12 @@ export const BouquetPreviewStudio: React.FC = () => {
         color: isSelected
           ? 0x00f0ff // Glowing cyan for selected bloom
           : slot.species === "lily"
-          ? 0xff66cc
-          : slot.species === "rose"
-          ? 0xff3355
-          : slot.species === "daisy"
-          ? 0xffcc00
-          : 0xcc44ff,
+            ? 0xff66cc
+            : slot.species === "rose"
+              ? 0xff3355
+              : slot.species === "daisy"
+                ? 0xffcc00
+                : 0xcc44ff,
         wireframe: true,
         transparent: true,
         opacity: isSelected ? 0.95 : 0.40,
@@ -1041,7 +1216,7 @@ export const BouquetPreviewStudio: React.FC = () => {
       mesh.rotation.copy(slot.rotation);
       group.add(mesh);
     }
-  }, [activeComp, showCollisionBounds, selectedSlotIndex]);
+  }, [activeComp, showCollisionBounds, selectedSlotIndex, isAdmin]);
 
   useEffect(() => {
     updateCollisionWireframes();
@@ -1789,6 +1964,32 @@ export const BouquetPreviewStudio: React.FC = () => {
               </button>
             </div>
 
+            {/* Admin Authentication Status / Unlock Button */}
+            {isAdmin ? (
+              <div className="flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-md bg-rose-950/80 border border-rose-700/80 text-rose-200">
+                <span>🔓</span>
+                <span className="font-semibold text-[11px]">Admin Active</span>
+                <button
+                  type="button"
+                  onClick={handleAdminLogout}
+                  title="Logout of Admin mode"
+                  className="ml-1 text-[10px] text-slate-400 hover:text-white underline cursor-pointer"
+                >
+                  Logout
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setIsAdminModalOpen(true)}
+                title="Unlock Admin mode to author and persist official arrangements"
+                className="flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-md bg-slate-800/80 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700/60 transition cursor-pointer"
+              >
+                <span>🔒</span>
+                <span>Admin Unlock</span>
+              </button>
+            )}
+
             {/* Save Button */}
             <button
               onClick={handleSave}
@@ -1796,24 +1997,28 @@ export const BouquetPreviewStudio: React.FC = () => {
               className="flex items-center gap-1 px-3 py-1 text-xs font-semibold rounded-md bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white shadow-sm transition active:scale-95 disabled:opacity-50 cursor-pointer"
             >
               <span>💾</span>
-              <span>{isSaving ? "Saving..." : "Save"}</span>
+              <span>{isSaving ? "Saving..." : isAdmin ? "Save Official" : "Save My Bouquet"}</span>
             </button>
 
-            {/* Export / Import */}
-            <button
-              onClick={handleExportJSON}
-              title="Download full arrangement JSON"
-              className="px-2.5 py-1 text-xs font-medium text-slate-300 hover:text-white bg-slate-800/80 hover:bg-slate-700 rounded-md border border-slate-700/60 transition cursor-pointer"
-            >
-              Export JSON
-            </button>
-            <button
-              onClick={() => fileInputRef.current?.click()}
-              title="Load arrangement JSON from file"
-              className="px-2.5 py-1 text-xs font-medium text-slate-300 hover:text-white bg-slate-800/80 hover:bg-slate-700 rounded-md border border-slate-700/60 transition cursor-pointer"
-            >
-              Import JSON
-            </button>
+            {/* Export / Import (Admin only) */}
+            {isAdmin && (
+              <>
+                <button
+                  onClick={handleExportJSON}
+                  title="Download full arrangement JSON"
+                  className="px-2.5 py-1 text-xs font-medium text-slate-300 hover:text-white bg-slate-800/80 hover:bg-slate-700 rounded-md border border-slate-700/60 transition cursor-pointer"
+                >
+                  Export JSON
+                </button>
+                <button
+                  onClick={() => fileInputRef.current?.click()}
+                  title="Load arrangement JSON from file"
+                  className="px-2.5 py-1 text-xs font-medium text-slate-300 hover:text-white bg-slate-800/80 hover:bg-slate-700 rounded-md border border-slate-700/60 transition cursor-pointer"
+                >
+                  Import JSON
+                </button>
+              </>
+            )}
 
             {/* Reset Menu */}
             <div className="relative" ref={desktopResetMenuRef}>
@@ -1826,11 +2031,10 @@ export const BouquetPreviewStudio: React.FC = () => {
                 }}
                 aria-expanded={desktopResetMenuOpen}
                 aria-haspopup="true"
-                className={`px-2 py-1 text-xs rounded-md transition cursor-pointer select-none ${
-                  desktopResetMenuOpen
-                    ? "bg-slate-700 text-white"
-                    : "text-slate-400 hover:text-slate-200 bg-slate-800/60 hover:bg-slate-700/60"
-                }`}
+                className={`px-2 py-1 text-xs rounded-md transition cursor-pointer select-none ${desktopResetMenuOpen
+                  ? "bg-slate-700 text-white"
+                  : "text-slate-400 hover:text-slate-200 bg-slate-800/60 hover:bg-slate-700/60"
+                  }`}
               >
                 Reset ▾
               </button>
@@ -1843,7 +2047,7 @@ export const BouquetPreviewStudio: React.FC = () => {
                       setDesktopResetMenuOpen(false);
                     }}
                   />
-                  <div className="absolute right-0 top-full mt-1 flex flex-col w-48 py-1 bg-slate-900 border border-slate-700 rounded-md shadow-xl text-xs z-40">
+                  <div className="absolute right-0 top-full mt-1 flex flex-col w-56 py-1 bg-slate-900 border border-slate-700 rounded-md shadow-xl text-xs z-40">
                     <button
                       type="button"
                       onClick={(e) => {
@@ -1854,7 +2058,7 @@ export const BouquetPreviewStudio: React.FC = () => {
                       disabled={selectedSlotIndex === null}
                       className="px-3 py-1.5 text-left text-slate-200 hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
                     >
-                      Reset Selected Flower
+                      {isAdmin ? "Reset Selected Flower to Default" : "Reset This Flower to Official Design"}
                     </button>
                     <button
                       type="button"
@@ -1865,7 +2069,7 @@ export const BouquetPreviewStudio: React.FC = () => {
                       }}
                       className="px-3 py-1.5 text-left text-slate-200 hover:bg-slate-800 cursor-pointer"
                     >
-                      Reset This Arrangement
+                      {isAdmin ? "Reset This Arrangement to Default" : "Reset This Bouquet to Official Design"}
                     </button>
                     <div className="my-1 border-t border-slate-800" />
                     <button
@@ -1877,7 +2081,7 @@ export const BouquetPreviewStudio: React.FC = () => {
                       }}
                       className="px-3 py-1.5 text-left text-rose-400 hover:bg-rose-950/40 cursor-pointer"
                     >
-                      Reset All Arrangements...
+                      {isAdmin ? "Reset All Arrangements to Default..." : "Reset All Bouquets to Official Designs..."}
                     </button>
                   </div>
                 </>
@@ -1993,7 +2197,7 @@ export const BouquetPreviewStudio: React.FC = () => {
                 className="flex items-center gap-1 px-3 py-1.5 min-h-[38px] text-xs font-semibold rounded-lg bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 active:scale-95 text-white shadow-sm border border-emerald-500/40 transition disabled:opacity-50 cursor-pointer"
               >
                 <span>💾</span>
-                <span>{isSaving ? "Saving..." : "Save"}</span>
+                <span>{isSaving ? "Saving..." : isAdmin ? "Save Official" : "Save"}</span>
               </button>
 
               {/* Compact More / Bouquet Actions Dropdown */}
@@ -2010,11 +2214,10 @@ export const BouquetPreviewStudio: React.FC = () => {
                   aria-haspopup="true"
                   aria-label="More bouquet actions and options"
                   title="More bouquet options"
-                  className={`px-2.5 py-1.5 min-h-[38px] min-w-[38px] flex items-center justify-center text-sm font-bold rounded-lg border transition cursor-pointer select-none active:scale-95 touch-manipulation ${
-                    mobileMoreMenuOpen
-                      ? "bg-slate-700 text-white border-rose-500/80 ring-2 ring-rose-500/30"
-                      : "bg-slate-800/90 hover:bg-slate-700 text-slate-300 hover:text-white border-slate-700/70 active:bg-slate-600"
-                  }`}
+                  className={`px-2.5 py-1.5 min-h-[38px] min-w-[38px] flex items-center justify-center text-sm font-bold rounded-lg border transition cursor-pointer select-none active:scale-95 touch-manipulation ${mobileMoreMenuOpen
+                    ? "bg-slate-700 text-white border-rose-500/80 ring-2 ring-rose-500/30"
+                    : "bg-slate-800/90 hover:bg-slate-700 text-slate-300 hover:text-white border-slate-700/70 active:bg-slate-600"
+                    }`}
                 >
                   ⋮
                 </button>
@@ -2058,7 +2261,7 @@ export const BouquetPreviewStudio: React.FC = () => {
                         role="menuitem"
                       >
                         <span className="text-sm">↺</span>
-                        <span>Reset Selected Flower</span>
+                        <span>{isAdmin ? "Reset Selected Flower to Default" : "Reset This Flower to Official Design"}</span>
                       </button>
 
                       {/* 2. Reset Arrangement */}
@@ -2073,44 +2276,12 @@ export const BouquetPreviewStudio: React.FC = () => {
                         role="menuitem"
                       >
                         <span className="text-sm">↺</span>
-                        <span>Reset Arrangement</span>
+                        <span>{isAdmin ? "Reset This Arrangement to Default" : "Reset This Bouquet to Official Design"}</span>
                       </button>
 
                       <div className="my-1 border-t border-slate-800" />
 
-                      {/* 3. Export JSON */}
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setMobileMoreMenuOpen(false);
-                          handleExportJSON();
-                        }}
-                        className="w-full px-3 py-2 text-left text-slate-200 hover:bg-slate-800 active:bg-slate-700 flex items-center gap-2 cursor-pointer transition touch-manipulation"
-                        role="menuitem"
-                      >
-                        <span className="text-sm">📥</span>
-                        <span className="font-medium text-emerald-300">Export All 10 (JSON)</span>
-                      </button>
-
-                      {/* 4. Import JSON */}
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setMobileMoreMenuOpen(false);
-                          fileInputRef.current?.click();
-                        }}
-                        className="w-full px-3 py-2 text-left text-slate-200 hover:bg-slate-800 active:bg-slate-700 flex items-center gap-2 cursor-pointer transition touch-manipulation"
-                        role="menuitem"
-                      >
-                        <span className="text-sm">📤</span>
-                        <span className="font-medium text-sky-300">Import Bouquet JSON...</span>
-                      </button>
-
-                      <div className="my-1 border-t border-slate-800" />
-
-                      {/* 5. Reset All Arrangements */}
+                      {/* 3. Reset All Arrangements */}
                       <button
                         type="button"
                         onClick={(e) => {
@@ -2122,8 +2293,44 @@ export const BouquetPreviewStudio: React.FC = () => {
                         role="menuitem"
                       >
                         <span className="text-sm">⚠️</span>
-                        <span>Reset All Arrangements...</span>
+                        <span>{isAdmin ? "Reset All Arrangements to Default..." : "Reset All Bouquets to Official Designs..."}</span>
                       </button>
+
+                      {isAdmin && (
+                        <>
+                          <div className="my-1 border-t border-slate-800" />
+
+                          {/* 4. Export JSON */}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setMobileMoreMenuOpen(false);
+                              handleExportJSON();
+                            }}
+                            className="w-full px-3 py-2 text-left text-slate-200 hover:bg-slate-800 active:bg-slate-700 flex items-center gap-2 cursor-pointer transition touch-manipulation"
+                            role="menuitem"
+                          >
+                            <span className="text-sm">📥</span>
+                            <span className="font-medium text-emerald-300">Export All 10 (JSON)</span>
+                          </button>
+
+                          {/* 5. Import JSON */}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setMobileMoreMenuOpen(false);
+                              fileInputRef.current?.click();
+                            }}
+                            className="w-full px-3 py-2 text-left text-slate-200 hover:bg-slate-800 active:bg-slate-700 flex items-center gap-2 cursor-pointer transition touch-manipulation"
+                            role="menuitem"
+                          >
+                            <span className="text-sm">📤</span>
+                            <span className="font-medium text-sky-300">Import Bouquet JSON...</span>
+                          </button>
+                        </>
+                      )}
                     </div>
                   </>
                 )}
@@ -2136,13 +2343,12 @@ export const BouquetPreviewStudio: React.FC = () => {
       {/* ── Status Toast ── */}
       {statusMessage && (
         <div
-          className={`fixed top-12 left-1/2 -translate-x-1/2 z-50 px-4 py-1.5 rounded-full text-xs font-medium shadow-lg backdrop-blur-md transition-all ${
-            statusMessage.type === "success"
-              ? "bg-emerald-950/90 border border-emerald-500/60 text-emerald-200"
-              : statusMessage.type === "warning"
+          className={`fixed top-12 left-1/2 -translate-x-1/2 z-50 px-4 py-1.5 rounded-full text-xs font-medium shadow-lg backdrop-blur-md transition-all ${statusMessage.type === "success"
+            ? "bg-emerald-950/90 border border-emerald-500/60 text-emerald-200"
+            : statusMessage.type === "warning"
               ? "bg-amber-950/90 border border-amber-500/60 text-amber-200"
               : "bg-slate-900/90 border border-cyan-500/60 text-cyan-200"
-          }`}
+            }`}
         >
           {statusMessage.text}
         </div>
@@ -2152,10 +2358,13 @@ export const BouquetPreviewStudio: React.FC = () => {
       {showResetAllModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
           <div className="w-full max-w-md p-5 rounded-lg bg-slate-900 border border-rose-900/80 shadow-2xl">
-            <h3 className="text-sm font-semibold text-rose-300 mb-2">Reset All 10 Arrangements?</h3>
+            <h3 className="text-sm font-semibold text-rose-300 mb-2">
+              {isAdmin ? "Reset All 10 Arrangements to Default?" : "Reset All Bouquets to Official Designs?"}
+            </h3>
             <p className="text-xs text-slate-300 mb-4 leading-relaxed">
-              This will restore all 10 bouquet combinations to their default canonical florist designs.
-              All unsaved and saved modifications will be overwritten.
+              {isAdmin
+                ? "This will restore all 10 bouquet combinations to their default canonical florist designs. All modifications will be overwritten."
+                : "This will remove all your personal customizations and restore all bouquets to their official florist designs."}
             </p>
             <div className="flex justify-end gap-2 text-xs">
               <button
@@ -2194,11 +2403,10 @@ export const BouquetPreviewStudio: React.FC = () => {
                   <button
                     key={id}
                     onClick={() => handleSelectComposition(id)}
-                    className={`w-full text-left px-2.5 py-1.5 rounded text-xs transition flex items-center justify-between ${
-                      isSelected
-                        ? "bg-rose-950/70 border border-rose-700/60 text-white font-medium"
-                        : "text-slate-300 hover:bg-slate-800/60 hover:text-white"
-                    }`}
+                    className={`w-full text-left px-2.5 py-1.5 rounded text-xs transition flex items-center justify-between ${isSelected
+                      ? "bg-rose-950/70 border border-rose-700/60 text-white font-medium"
+                      : "text-slate-300 hover:bg-slate-800/60 hover:text-white"
+                      }`}
                   >
                     <div className="flex items-center gap-2 truncate">
                       <span>
@@ -2207,16 +2415,17 @@ export const BouquetPreviewStudio: React.FC = () => {
                       </span>
                       <span className="truncate">{comp.title}</span>
                     </div>
-                    <span
-                      title={`Min clearance: ${clearance.minClearance} units`}
-                      className={`text-[10px] px-1.5 py-0.2 rounded font-mono ${
-                        clearance.isCollisionFree
+                    {isAdmin && (
+                      <span
+                        title={`Min clearance: ${clearance.minClearance} units`}
+                        className={`text-[10px] px-1.5 py-0.2 rounded font-mono ${clearance.isCollisionFree
                           ? "bg-emerald-950/80 text-emerald-400 border border-emerald-800/50"
                           : "bg-rose-950/80 text-rose-300 border border-rose-800/50"
-                      }`}
-                    >
-                      {clearance.minClearance > 0 ? `+${clearance.minClearance}` : clearance.minClearance}
-                    </span>
+                          }`}
+                      >
+                        {clearance.minClearance > 0 ? `+${clearance.minClearance}` : clearance.minClearance}
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -2231,11 +2440,10 @@ export const BouquetPreviewStudio: React.FC = () => {
                 <span>Use in LiveKit</span>
               </div>
               <span
-                className={`text-[9.5px] px-2 py-0.5 rounded-full font-semibold border ${
-                  liveKitMode === "single"
-                    ? "bg-rose-950/80 text-rose-300 border-rose-800/60"
-                    : "bg-emerald-950/80 text-emerald-300 border-emerald-800/60"
-                }`}
+                className={`text-[9.5px] px-2 py-0.5 rounded-full font-semibold border ${liveKitMode === "single"
+                  ? "bg-rose-950/80 text-rose-300 border-rose-800/60"
+                  : "bg-emerald-950/80 text-emerald-300 border-emerald-800/60"
+                  }`}
               >
                 {liveKitMode === "single" ? "1 Connected" : "All 10 Connected"}
               </span>
@@ -2296,11 +2504,10 @@ export const BouquetPreviewStudio: React.FC = () => {
                   <div
                     key={slot.index}
                     onClick={() => selectSlot(slot.index)}
-                    className={`p-2 rounded border cursor-pointer transition ${
-                      isSelected
-                        ? "bg-cyan-950/60 border-cyan-500 text-white shadow-sm ring-1 ring-cyan-500/50"
-                        : "bg-slate-900/60 border-slate-800 text-slate-300 hover:bg-slate-800/50 hover:border-slate-700"
-                    }`}
+                    className={`p-2 rounded border cursor-pointer transition ${isSelected
+                      ? "bg-cyan-950/60 border-cyan-500 text-white shadow-sm ring-1 ring-cyan-500/50"
+                      : "bg-slate-900/60 border-slate-800 text-slate-300 hover:bg-slate-800/50 hover:border-slate-700"
+                      }`}
                   >
                     <div className="flex items-center justify-between text-xs">
                       <div className="flex items-center gap-2">
@@ -2317,10 +2524,12 @@ export const BouquetPreviewStudio: React.FC = () => {
                           </div>
                         </div>
                       </div>
-                      <div className="text-right text-[10px] text-slate-400 font-mono">
-                        <div>Y: {slot.position.y.toFixed(0)}</div>
-                        <div>Z: {slot.position.z.toFixed(0)}</div>
-                      </div>
+                      {isAdmin && (
+                        <div className="text-right text-[10px] text-slate-400 font-mono">
+                          <div>Y: {slot.position.y.toFixed(0)}</div>
+                          <div>Z: {slot.position.z.toFixed(0)}</div>
+                        </div>
+                      )}
                     </div>
                   </div>
                 );
@@ -2333,99 +2542,94 @@ export const BouquetPreviewStudio: React.FC = () => {
         <main className="flex-1 relative flex flex-col bg-radial from-slate-900 to-black w-full h-full min-w-0">
           {/* Top Floating Viewport Toolbar */}
           <div className="absolute top-3 left-3 right-3 flex flex-wrap items-center justify-between gap-2 z-10 pointer-events-none">
-            {/* Transform Controls Toolbar */}
-            <div className="pointer-events-auto flex items-center gap-0.5 sm:gap-1 p-1 bg-slate-900/90 backdrop-blur-md rounded-lg border border-slate-700/80 shadow-lg text-[10px] sm:text-xs">
-              <button
-                onClick={() => setTransformMode("translate")}
-                className={`px-2 sm:px-2.5 py-1 rounded font-medium transition ${
-                  transformMode === "translate"
+            {/* Transform Controls Toolbar (Admin authoring only) */}
+            {isAdmin && (
+              <div className="pointer-events-auto flex items-center gap-0.5 sm:gap-1 p-1 bg-slate-900/90 backdrop-blur-md rounded-lg border border-slate-700/80 shadow-lg text-[10px] sm:text-xs">
+                <button
+                  onClick={() => setTransformMode("translate")}
+                  className={`px-2 sm:px-2.5 py-1 rounded font-medium transition ${transformMode === "translate"
                     ? "bg-cyan-600 text-white"
                     : "text-slate-300 hover:bg-slate-800"
-                }`}
-                title="Translate Mode (W)"
-              >
-                ✛ <span className="hidden sm:inline">Translate</span>
-              </button>
-              <button
-                onClick={() => setTransformMode("rotate")}
-                className={`px-2 sm:px-2.5 py-1 rounded font-medium transition ${
-                  transformMode === "rotate"
+                    }`}
+                  title="Translate Mode (W)"
+                >
+                  ✛ <span className="hidden sm:inline">Translate</span>
+                </button>
+                <button
+                  onClick={() => setTransformMode("rotate")}
+                  className={`px-2 sm:px-2.5 py-1 rounded font-medium transition ${transformMode === "rotate"
                     ? "bg-cyan-600 text-white"
                     : "text-slate-300 hover:bg-slate-800"
-                }`}
-                title="Rotate Mode (E)"
-              >
-                ↻ <span className="hidden sm:inline">Rotate</span>
-              </button>
-              <button
-                onClick={() => setTransformMode("scale")}
-                className={`px-2 sm:px-2.5 py-1 rounded font-medium transition ${
-                  transformMode === "scale"
+                    }`}
+                  title="Rotate Mode (E)"
+                >
+                  ↻ <span className="hidden sm:inline">Rotate</span>
+                </button>
+                <button
+                  onClick={() => setTransformMode("scale")}
+                  className={`px-2 sm:px-2.5 py-1 rounded font-medium transition ${transformMode === "scale"
                     ? "bg-cyan-600 text-white"
                     : "text-slate-300 hover:bg-slate-800"
-                }`}
-                title="Scale Mode (R)"
-              >
-                ⤢ <span className="hidden sm:inline">Scale</span>
-              </button>
+                    }`}
+                  title="Scale Mode (R)"
+                >
+                  ⤢ <span className="hidden sm:inline">Scale</span>
+                </button>
 
-              <div className="h-4 w-px bg-slate-700 mx-0.5 sm:mx-1" />
+                <div className="h-4 w-px bg-slate-700 mx-0.5 sm:mx-1" />
 
-              <button
-                onClick={() => setTransformSpace((s) => (s === "world" ? "local" : "world"))}
-                className="px-1.5 sm:px-2 py-1 rounded text-slate-300 hover:bg-slate-800 font-mono text-[10px] sm:text-[11px]"
-                title="Coordinate Space (Q)"
-              >
-                {transformSpace.toUpperCase()}
-              </button>
+                <button
+                  onClick={() => setTransformSpace((s) => (s === "world" ? "local" : "world"))}
+                  className="px-1.5 sm:px-2 py-1 rounded text-slate-300 hover:bg-slate-800 font-mono text-[10px] sm:text-[11px]"
+                  title="Coordinate Space (Q)"
+                >
+                  {transformSpace.toUpperCase()}
+                </button>
 
-              <div className="h-4 w-px bg-slate-700 mx-0.5 sm:mx-1" />
+                <div className="h-4 w-px bg-slate-700 mx-0.5 sm:mx-1" />
 
-              <button
-                onClick={() => setSnapEnabled((v) => !v)}
-                className={`px-1.5 sm:px-2 py-1 rounded text-[10px] sm:text-[11px] font-medium transition ${
-                  snapEnabled
+                <button
+                  onClick={() => setSnapEnabled((v) => !v)}
+                  className={`px-1.5 sm:px-2 py-1 rounded text-[10px] sm:text-[11px] font-medium transition ${snapEnabled
                     ? "bg-amber-950 border border-amber-600 text-amber-300"
                     : "text-slate-400 hover:bg-slate-800"
-                }`}
-                title="Toggle Snap Grid"
-              >
-                🧲 Snap {snapEnabled ? "On" : "Off"}
-              </button>
-            </div>
+                    }`}
+                  title="Toggle Snap Grid"
+                >
+                  🧲 Snap {snapEnabled ? "On" : "Off"}
+                </button>
+              </div>
+            )}
 
             {/* Visibility Mode Selector (hidden on small mobile, accessible in drawer) */}
             <div className="pointer-events-auto hidden md:flex items-center gap-1 p-1 bg-slate-900/90 backdrop-blur-md rounded-lg border border-slate-700/80 shadow-lg text-xs">
               <span className="text-[10px] text-slate-400 px-1 font-semibold uppercase">Visibility:</span>
               <button
                 onClick={() => handleSetVisibilityMode("all")}
-                className={`px-2 py-1 rounded text-[11px] font-medium transition ${
-                  visibilityMode === "all"
-                    ? "bg-purple-600 text-white"
-                    : "text-slate-300 hover:bg-slate-800"
-                }`}
+                className={`px-2 py-1 rounded text-[11px] font-medium transition ${visibilityMode === "all"
+                  ? "bg-purple-600 text-white"
+                  : "text-slate-300 hover:bg-slate-800"
+                  }`}
                 title="Show all six flower blooms"
               >
                 All (6)
               </button>
               <button
                 onClick={() => handleSetVisibilityMode("selected")}
-                className={`px-2 py-1 rounded text-[11px] font-medium transition ${
-                  visibilityMode === "selected"
-                    ? "bg-purple-600 text-white"
-                    : "text-slate-300 hover:bg-slate-800"
-                }`}
+                className={`px-2 py-1 rounded text-[11px] font-medium transition ${visibilityMode === "selected"
+                  ? "bg-purple-600 text-white"
+                  : "text-slate-300 hover:bg-slate-800"
+                  }`}
                 title="Show only the selected flower (Shortcut: H)"
               >
                 Selected Only [H]
               </button>
               <button
                 onClick={() => handleSetVisibilityMode("selected_and_neighbors")}
-                className={`px-2 py-1 rounded text-[11px] font-medium transition ${
-                  visibilityMode === "selected_and_neighbors"
-                    ? "bg-purple-600 text-white"
-                    : "text-slate-300 hover:bg-slate-800"
-                }`}
+                className={`px-2 py-1 rounded text-[11px] font-medium transition ${visibilityMode === "selected_and_neighbors"
+                  ? "bg-purple-600 text-white"
+                  : "text-slate-300 hover:bg-slate-800"
+                  }`}
                 title="Show selected flower and 2 nearest neighbouring blooms"
               >
                 + Neighbours
@@ -2486,43 +2690,44 @@ export const BouquetPreviewStudio: React.FC = () => {
 
           {/* Bottom Floating Viewport Controls (Desktop only - mobile accesses these in the drawer) */}
           <div className="hidden xl:flex absolute bottom-3 left-3 right-3 items-center justify-between z-10 pointer-events-none">
-            {/* Viewport Toggles */}
-            <div className="pointer-events-auto flex items-center gap-2 p-1 bg-slate-900/90 backdrop-blur-md rounded-lg border border-slate-700/80 shadow-lg text-xs">
-              <button
-                onClick={handleToggleFoliage}
-                className={`px-2.5 py-1 rounded transition ${
-                  showFoliage
+            {/* Viewport Toggles (Admin only) */}
+            {isAdmin ? (
+              <div className="pointer-events-auto flex items-center gap-2 p-1 bg-slate-900/90 backdrop-blur-md rounded-lg border border-slate-700/80 shadow-lg text-xs">
+                <button
+                  onClick={handleToggleFoliage}
+                  className={`px-2.5 py-1 rounded transition ${showFoliage
                     ? "bg-emerald-950/80 border border-emerald-600/70 text-emerald-300"
                     : "text-slate-400 hover:bg-slate-800"
-                }`}
-              >
-                🌿 Foliage {showFoliage ? "On" : "Off"}
-              </button>
-              <button
-                onClick={() => setShowCollisionBounds((v) => !v)}
-                className={`px-2.5 py-1 rounded transition ${
-                  showCollisionBounds
+                    }`}
+                >
+                  🌿 Foliage {showFoliage ? "On" : "Off"}
+                </button>
+                <button
+                  onClick={() => setShowCollisionBounds((v) => !v)}
+                  className={`px-2.5 py-1 rounded transition ${showCollisionBounds
                     ? "bg-rose-950/80 border border-rose-600/70 text-rose-300"
                     : "text-slate-400 hover:bg-slate-800"
-                }`}
-              >
-                🎯 Clearance Bounds {showCollisionBounds ? "On" : "Off"}
-              </button>
-              <button
-                onClick={() => setEnableSway((v) => !v)}
-                className={`px-2.5 py-1 rounded transition ${
-                  enableSway
+                    }`}
+                >
+                  🎯 Clearance Bounds {showCollisionBounds ? "On" : "Off"}
+                </button>
+                <button
+                  onClick={() => setEnableSway((v) => !v)}
+                  className={`px-2.5 py-1 rounded transition ${enableSway
                     ? "bg-indigo-950/80 border border-indigo-600/70 text-indigo-300"
                     : "text-slate-400 hover:bg-slate-800"
-                }`}
-              >
-                🌊 Sway {enableSway ? "On" : "Off"}
-              </button>
-            </div>
+                    }`}
+                >
+                  🌊 Sway {enableSway ? "On" : "Off"}
+                </button>
+              </div>
+            ) : <div />}
 
             {/* Quick Helper Text */}
             <div className="text-[11px] text-slate-400 px-3 py-1 bg-slate-950/70 rounded-full border border-slate-800/80 pointer-events-auto hidden md:block">
-              🖱️ Left-drag: Orbit • Right-drag: Pan • Scroll: Zoom • W/E/R: Gizmo • H: Hide Others
+              {isAdmin
+                ? "🖱️ Left-drag: Orbit • Right-drag: Pan • Scroll: Zoom • W/E/R: Gizmo • H: Hide Others"
+                : "🖱️ Left-drag to rotate • Scroll to zoom"}
             </div>
           </div>
         </main>
@@ -2542,156 +2747,215 @@ export const BouquetPreviewStudio: React.FC = () => {
                     {selectedSlot.species}
                   </span>
                 </div>
-                <div className="text-[11px] text-slate-400">
-                  Stem origin anchored at ribbon cuff: ({selectedSlot.stemBase.x.toFixed(1)}, {selectedSlot.stemBase.y.toFixed(1)}, {selectedSlot.stemBase.z.toFixed(1)})
-                </div>
+                {isAdmin && (
+                  <div className="text-[11px] text-slate-400">
+                    Stem origin anchored at ribbon cuff: ({selectedSlot.stemBase.x.toFixed(1)}, {selectedSlot.stemBase.y.toFixed(1)}, {selectedSlot.stemBase.z.toFixed(1)})
+                  </div>
+                )}
               </div>
 
-              {/* 3D Position Inputs */}
+              {/* Flower Species Selector (accessible to both recipient and admin) */}
               <div>
                 <label className="block text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-1.5">
-                  Bloom Position (X, Y, Z)
+                  Flower Type
                 </label>
-                <div className="grid grid-cols-3 gap-2">
-                  <div>
-                    <span className="text-[10px] text-slate-500 font-mono">X</span>
-                    <input
-                      type="number"
-                      step={snapEnabled ? "2" : "0.5"}
-                      value={+selectedSlot.position.x.toFixed(1)}
-                      onChange={(e) => {
-                        const val = parseFloat(e.target.value) || 0;
-                        const newPos = new THREE.Vector3(val, selectedSlot.position.y, selectedSlot.position.z);
-                        const stemVec = newPos.clone().sub(selectedSlot.stemBase);
-                        const dist = stemVec.length();
-                        const pitchX = -Math.atan2(stemVec.z, Math.max(1, stemVec.y));
-                        const rollZ = -Math.atan2(stemVec.x, Math.max(1, stemVec.y));
-                        const newRot = new THREE.Euler(pitchX, selectedSlot.rotation.y, rollZ);
-                        const stemLengthFactor = +(dist / 140).toFixed(3);
-                        handleUpdateSlot(
-                          selectedSlot.index,
-                          { position: newPos, rotation: newRot, stemLengthFactor },
-                          true
-                        );
-                      }}
-                      className="w-full px-2 py-1 bg-slate-900 border border-slate-700 rounded text-xs font-mono text-white text-center focus:outline-none focus:border-cyan-500"
-                    />
-                  </div>
-                  <div>
-                    <span className="text-[10px] text-slate-500 font-mono">Y</span>
-                    <input
-                      type="number"
-                      step={snapEnabled ? "2" : "0.5"}
-                      value={+selectedSlot.position.y.toFixed(1)}
-                      onChange={(e) => {
-                        const val = parseFloat(e.target.value) || 0;
-                        const newPos = new THREE.Vector3(selectedSlot.position.x, val, selectedSlot.position.z);
-                        const stemVec = newPos.clone().sub(selectedSlot.stemBase);
-                        const dist = stemVec.length();
-                        const pitchX = -Math.atan2(stemVec.z, Math.max(1, stemVec.y));
-                        const rollZ = -Math.atan2(stemVec.x, Math.max(1, stemVec.y));
-                        const newRot = new THREE.Euler(pitchX, selectedSlot.rotation.y, rollZ);
-                        const stemLengthFactor = +(dist / 140).toFixed(3);
-                        handleUpdateSlot(
-                          selectedSlot.index,
-                          { position: newPos, rotation: newRot, stemLengthFactor },
-                          true
-                        );
-                      }}
-                      className="w-full px-2 py-1 bg-slate-900 border border-slate-700 rounded text-xs font-mono text-white text-center focus:outline-none focus:border-cyan-500"
-                    />
-                  </div>
-                  <div>
-                    <span className="text-[10px] text-slate-500 font-mono">Z</span>
-                    <input
-                      type="number"
-                      step={snapEnabled ? "2" : "0.5"}
-                      value={+selectedSlot.position.z.toFixed(1)}
-                      onChange={(e) => {
-                        const val = parseFloat(e.target.value) || 0;
-                        const newPos = new THREE.Vector3(selectedSlot.position.x, selectedSlot.position.y, val);
-                        const stemVec = newPos.clone().sub(selectedSlot.stemBase);
-                        const dist = stemVec.length();
-                        const pitchX = -Math.atan2(stemVec.z, Math.max(1, stemVec.y));
-                        const rollZ = -Math.atan2(stemVec.x, Math.max(1, stemVec.y));
-                        const newRot = new THREE.Euler(pitchX, selectedSlot.rotation.y, rollZ);
-                        const stemLengthFactor = +(dist / 140).toFixed(3);
-                        handleUpdateSlot(
-                          selectedSlot.index,
-                          { position: newPos, rotation: newRot, stemLengthFactor },
-                          true
-                        );
-                      }}
-                      className="w-full px-2 py-1 bg-slate-900 border border-slate-700 rounded text-xs font-mono text-white text-center focus:outline-none focus:border-cyan-500"
-                    />
-                  </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {(["rose", "lily", "tulip", "daisy"] as FlowerType[]).map((sp) => {
+                    const isCurrent = selectedSlot.species === sp;
+                    return (
+                      <button
+                        key={sp}
+                        type="button"
+                        onClick={() => {
+                          handleUpdateSlot(selectedSlot.index, { species: sp }, true);
+                        }}
+                        className={`py-1.5 px-2 rounded text-xs font-medium flex items-center gap-1.5 border transition cursor-pointer ${isCurrent
+                          ? "bg-rose-950/80 border-rose-500 text-rose-300 ring-1 ring-rose-500/50"
+                          : "bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800 hover:border-slate-700"
+                          }`}
+                      >
+                        <span>{FLOWER_EMOJIS[sp] || "🌸"}</span>
+                        <span className="capitalize">{sp}</span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
-              {/* 3D Rotation Inputs (in Degrees) */}
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-1.5">
-                  Bloom Rotation (Pitch, Yaw, Roll °)
-                </label>
-                <div className="grid grid-cols-3 gap-2">
+              {/* Technical 3D Transform Controls (Admin only) */}
+              {isAdmin && (
+                <>
+                  {/* 3D Position Inputs */}
                   <div>
-                    <span className="text-[10px] text-slate-500 font-mono">Pitch X</span>
-                    <input
-                      type="number"
-                      step={snapEnabled ? "15" : "1"}
-                      value={Math.round(THREE.MathUtils.radToDeg(selectedSlot.rotation.x))}
-                      onChange={(e) => {
-                        const deg = parseFloat(e.target.value) || 0;
-                        const rad = THREE.MathUtils.degToRad(deg);
-                        handleUpdateSlot(
-                          selectedSlot.index,
-                          { rotation: new THREE.Euler(rad, selectedSlot.rotation.y, selectedSlot.rotation.z) },
-                          true
-                        );
-                      }}
-                      className="w-full px-2 py-1 bg-slate-900 border border-slate-700 rounded text-xs font-mono text-white text-center focus:outline-none focus:border-cyan-500"
-                    />
+                    <label className="block text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-1.5">
+                      Bloom Position (X, Y, Z)
+                    </label>
+                    <div className="grid grid-cols-3 gap-2">
+                      <div>
+                        <span className="text-[10px] text-slate-500 font-mono">X</span>
+                        <input
+                          type="number"
+                          step={snapEnabled ? "2" : "0.5"}
+                          value={+selectedSlot.position.x.toFixed(1)}
+                          onChange={(e) => {
+                            const val = parseFloat(e.target.value) || 0;
+                            const newPos = new THREE.Vector3(val, selectedSlot.position.y, selectedSlot.position.z);
+                            const stemVec = newPos.clone().sub(selectedSlot.stemBase);
+                            const dist = stemVec.length();
+                            const pitchX = -Math.atan2(stemVec.z, Math.max(1, stemVec.y));
+                            const rollZ = -Math.atan2(stemVec.x, Math.max(1, stemVec.y));
+                            const newRot = new THREE.Euler(pitchX, selectedSlot.rotation.y, rollZ);
+                            const stemLengthFactor = +(dist / 140).toFixed(3);
+                            handleUpdateSlot(
+                              selectedSlot.index,
+                              { position: newPos, rotation: newRot, stemLengthFactor },
+                              true
+                            );
+                          }}
+                          className="w-full px-2 py-1 bg-slate-900 border border-slate-700 rounded text-xs font-mono text-white text-center focus:outline-none focus:border-cyan-500"
+                        />
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-slate-500 font-mono">Y</span>
+                        <input
+                          type="number"
+                          step={snapEnabled ? "2" : "0.5"}
+                          value={+selectedSlot.position.y.toFixed(1)}
+                          onChange={(e) => {
+                            const val = parseFloat(e.target.value) || 0;
+                            const newPos = new THREE.Vector3(selectedSlot.position.x, val, selectedSlot.position.z);
+                            const stemVec = newPos.clone().sub(selectedSlot.stemBase);
+                            const dist = stemVec.length();
+                            const pitchX = -Math.atan2(stemVec.z, Math.max(1, stemVec.y));
+                            const rollZ = -Math.atan2(stemVec.x, Math.max(1, stemVec.y));
+                            const newRot = new THREE.Euler(pitchX, selectedSlot.rotation.y, rollZ);
+                            const stemLengthFactor = +(dist / 140).toFixed(3);
+                            handleUpdateSlot(
+                              selectedSlot.index,
+                              { position: newPos, rotation: newRot, stemLengthFactor },
+                              true
+                            );
+                          }}
+                          className="w-full px-2 py-1 bg-slate-900 border border-slate-700 rounded text-xs font-mono text-white text-center focus:outline-none focus:border-cyan-500"
+                        />
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-slate-500 font-mono">Z</span>
+                        <input
+                          type="number"
+                          step={snapEnabled ? "2" : "0.5"}
+                          value={+selectedSlot.position.z.toFixed(1)}
+                          onChange={(e) => {
+                            const val = parseFloat(e.target.value) || 0;
+                            const newPos = new THREE.Vector3(selectedSlot.position.x, selectedSlot.position.y, val);
+                            const stemVec = newPos.clone().sub(selectedSlot.stemBase);
+                            const dist = stemVec.length();
+                            const pitchX = -Math.atan2(stemVec.z, Math.max(1, stemVec.y));
+                            const rollZ = -Math.atan2(stemVec.x, Math.max(1, stemVec.y));
+                            const newRot = new THREE.Euler(pitchX, selectedSlot.rotation.y, rollZ);
+                            const stemLengthFactor = +(dist / 140).toFixed(3);
+                            handleUpdateSlot(
+                              selectedSlot.index,
+                              { position: newPos, rotation: newRot, stemLengthFactor },
+                              true
+                            );
+                          }}
+                          className="w-full px-2 py-1 bg-slate-900 border border-slate-700 rounded text-xs font-mono text-white text-center focus:outline-none focus:border-cyan-500"
+                        />
+                      </div>
+                    </div>
                   </div>
-                  <div>
-                    <span className="text-[10px] text-slate-500 font-mono">Yaw Y</span>
-                    <input
-                      type="number"
-                      step={snapEnabled ? "15" : "1"}
-                      value={Math.round(THREE.MathUtils.radToDeg(selectedSlot.rotation.y))}
-                      onChange={(e) => {
-                        const deg = parseFloat(e.target.value) || 0;
-                        const rad = THREE.MathUtils.degToRad(deg);
-                        handleUpdateSlot(
-                          selectedSlot.index,
-                          { rotation: new THREE.Euler(selectedSlot.rotation.x, rad, selectedSlot.rotation.z) },
-                          true
-                        );
-                      }}
-                      className="w-full px-2 py-1 bg-slate-900 border border-slate-700 rounded text-xs font-mono text-white text-center focus:outline-none focus:border-cyan-500"
-                    />
-                  </div>
-                  <div>
-                    <span className="text-[10px] text-slate-500 font-mono">Roll Z</span>
-                    <input
-                      type="number"
-                      step={snapEnabled ? "15" : "1"}
-                      value={Math.round(THREE.MathUtils.radToDeg(selectedSlot.rotation.z))}
-                      onChange={(e) => {
-                        const deg = parseFloat(e.target.value) || 0;
-                        const rad = THREE.MathUtils.degToRad(deg);
-                        handleUpdateSlot(
-                          selectedSlot.index,
-                          { rotation: new THREE.Euler(selectedSlot.rotation.x, selectedSlot.rotation.y, rad) },
-                          true
-                        );
-                      }}
-                      className="w-full px-2 py-1 bg-slate-900 border border-slate-700 rounded text-xs font-mono text-white text-center focus:outline-none focus:border-cyan-500"
-                    />
-                  </div>
-                </div>
-              </div>
 
-              {/* Relative Scale Slider */}
+                  {/* 3D Rotation Inputs (in Degrees) */}
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-1.5">
+                      Bloom Rotation (Pitch, Yaw, Roll °)
+                    </label>
+                    <div className="grid grid-cols-3 gap-2">
+                      <div>
+                        <span className="text-[10px] text-slate-500 font-mono">Pitch X</span>
+                        <input
+                          type="number"
+                          step={snapEnabled ? "15" : "1"}
+                          value={Math.round(THREE.MathUtils.radToDeg(selectedSlot.rotation.x))}
+                          onChange={(e) => {
+                            const deg = parseFloat(e.target.value) || 0;
+                            const rad = THREE.MathUtils.degToRad(deg);
+                            handleUpdateSlot(
+                              selectedSlot.index,
+                              { rotation: new THREE.Euler(rad, selectedSlot.rotation.y, selectedSlot.rotation.z) },
+                              true
+                            );
+                          }}
+                          className="w-full px-2 py-1 bg-slate-900 border border-slate-700 rounded text-xs font-mono text-white text-center focus:outline-none focus:border-cyan-500"
+                        />
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-slate-500 font-mono">Yaw Y</span>
+                        <input
+                          type="number"
+                          step={snapEnabled ? "15" : "1"}
+                          value={Math.round(THREE.MathUtils.radToDeg(selectedSlot.rotation.y))}
+                          onChange={(e) => {
+                            const deg = parseFloat(e.target.value) || 0;
+                            const rad = THREE.MathUtils.degToRad(deg);
+                            handleUpdateSlot(
+                              selectedSlot.index,
+                              { rotation: new THREE.Euler(selectedSlot.rotation.x, rad, selectedSlot.rotation.z) },
+                              true
+                            );
+                          }}
+                          className="w-full px-2 py-1 bg-slate-900 border border-slate-700 rounded text-xs font-mono text-white text-center focus:outline-none focus:border-cyan-500"
+                        />
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-slate-500 font-mono">Roll Z</span>
+                        <input
+                          type="number"
+                          step={snapEnabled ? "15" : "1"}
+                          value={Math.round(THREE.MathUtils.radToDeg(selectedSlot.rotation.z))}
+                          onChange={(e) => {
+                            const deg = parseFloat(e.target.value) || 0;
+                            const rad = THREE.MathUtils.degToRad(deg);
+                            handleUpdateSlot(
+                              selectedSlot.index,
+                              { rotation: new THREE.Euler(selectedSlot.rotation.x, selectedSlot.rotation.y, rad) },
+                              true
+                            );
+                          }}
+                          className="w-full px-2 py-1 bg-slate-900 border border-slate-700 rounded text-xs font-mono text-white text-center focus:outline-none focus:border-cyan-500"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Stem Length Factor Slider */}
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
+                        Stem Reach Factor
+                      </label>
+                      <span className="text-xs font-mono text-cyan-300">
+                        {(selectedSlot.stemLengthFactor).toFixed(2)}x
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min="0.55"
+                      max="1.50"
+                      step="0.01"
+                      value={selectedSlot.stemLengthFactor}
+                      onChange={(e) => {
+                        const factor = parseFloat(e.target.value) || 1.0;
+                        handleUpdateSlot(selectedSlot.index, { stemLengthFactor: factor }, true);
+                      }}
+                      className="w-full accent-cyan-500"
+                    />
+                  </div>
+                </>
+              )}
+
+              {/* Relative Scale Slider (accessible to recipient and admin) */}
               <div>
                 <div className="flex items-center justify-between mb-1">
                   <label className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
@@ -2715,35 +2979,11 @@ export const BouquetPreviewStudio: React.FC = () => {
                 />
               </div>
 
-              {/* Stem Length Factor Slider */}
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-                    Stem Reach Factor
-                  </label>
-                  <span className="text-xs font-mono text-cyan-300">
-                    {(selectedSlot.stemLengthFactor).toFixed(2)}x
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min="0.55"
-                  max="1.50"
-                  step="0.01"
-                  value={selectedSlot.stemLengthFactor}
-                  onChange={(e) => {
-                    const factor = parseFloat(e.target.value) || 1.0;
-                    handleUpdateSlot(selectedSlot.index, { stemLengthFactor: factor }, true);
-                  }}
-                  className="w-full accent-cyan-500"
-                />
-              </div>
-
               <button
                 onClick={handleResetFlower}
-                className="w-full py-1.5 text-xs text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded transition"
+                className="w-full py-1.5 text-xs text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded transition cursor-pointer"
               >
-                Reset This Flower to Default
+                {isAdmin ? "Reset Selected Flower to Default" : "Reset This Flower to Official Design"}
               </button>
             </div>
           ) : (
@@ -2752,63 +2992,64 @@ export const BouquetPreviewStudio: React.FC = () => {
             </div>
           )}
 
-          <div className="my-4 border-t border-slate-800" />
+          {/* ── Real-Time Collision Clearance Monitor (Admin authoring only) ── */}
+          {isAdmin && (
+            <>
+              <div className="my-4 border-t border-slate-800" />
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
+                    Collision Monitor
+                  </span>
+                  <span
+                    className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${clearanceData.isCollisionFree
+                      ? "bg-emerald-950 text-emerald-300 border border-emerald-800"
+                      : "bg-rose-950 text-rose-300 border border-rose-800 animate-pulse"
+                      }`}
+                  >
+                    {clearanceData.isCollisionFree ? "✓ No Overlaps" : "⚠️ Collision Warning"}
+                  </span>
+                </div>
 
-          {/* ── Real-Time Collision Clearance Monitor ── */}
-          <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-                Collision Monitor
-              </span>
-              <span
-                className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${
-                  clearanceData.isCollisionFree
-                    ? "bg-emerald-950 text-emerald-300 border border-emerald-800"
-                    : "bg-rose-950 text-rose-300 border border-rose-800 animate-pulse"
-                }`}
-              >
-                {clearanceData.isCollisionFree ? "✓ No Overlaps" : "⚠️ Collision Warning"}
-              </span>
-            </div>
+                {/* Clearance Card */}
+                <div
+                  className={`p-3 rounded-lg border text-xs ${clearanceData.minClearance >= 5.0
+                    ? "bg-emerald-950/40 border-emerald-800/80 text-emerald-200"
+                    : clearanceData.minClearance > 0
+                      ? "bg-amber-950/40 border-amber-800/80 text-amber-200"
+                      : "bg-rose-950/60 border-rose-700 text-rose-200"
+                    }`}
+                >
+                  <div className="font-semibold flex items-center justify-between">
+                    <span>Min Physical Clearance:</span>
+                    <span className="font-mono text-sm">
+                      {clearanceData.minClearance > 0 ? `+${clearanceData.minClearance}` : clearanceData.minClearance} units
+                    </span>
+                  </div>
+                  <div className="text-[11px] mt-1 text-slate-300">
+                    {clearanceData.minClearance >= 5.0 ? (
+                      "Optimal spacing. Ample negative space between petals."
+                    ) : clearanceData.minClearance > 0 ? (
+                      `Caution: Closest blooms (Slot ${clearanceData.worstPair.i} & Slot ${clearanceData.worstPair.j}) are near boundary (${clearanceData.worstPair.dist} / ${clearanceData.worstPair.req} req).`
+                    ) : (
+                      `Overlap Warning: Slot ${clearanceData.worstPair.i} and Slot ${clearanceData.worstPair.j} overlap by ${Math.abs(
+                        clearanceData.minClearance
+                      )} units. Petals may visibly intersect.`
+                    )}
+                  </div>
+                </div>
 
-            {/* Clearance Card */}
-            <div
-              className={`p-3 rounded-lg border text-xs ${
-                clearanceData.minClearance >= 5.0
-                  ? "bg-emerald-950/40 border-emerald-800/80 text-emerald-200"
-                  : clearanceData.minClearance > 0
-                  ? "bg-amber-950/40 border-amber-800/80 text-amber-200"
-                  : "bg-rose-950/60 border-rose-700 text-rose-200"
-              }`}
-            >
-              <div className="font-semibold flex items-center justify-between">
-                <span>Min Physical Clearance:</span>
-                <span className="font-mono text-sm">
-                  {clearanceData.minClearance > 0 ? `+${clearanceData.minClearance}` : clearanceData.minClearance} units
-                </span>
+                {/* Florist Spacing Guide */}
+                <div className="text-[10px] text-slate-400 space-y-1 bg-slate-900/60 p-2.5 rounded border border-slate-800">
+                  <div className="font-semibold text-slate-300">Florist Spacing Tips:</div>
+                  <div>• Lilies require ~54 units separation for wide reflexed petals.</div>
+                  <div>• Roses nestle well in mid-flanks at ~42 units separation.</div>
+                  <div>• Tilt Daisies 15°–35° forward toward the camera for radiant disks.</div>
+                  <div>• Stagger blooms in depth (Z: -45 to +40) to build a lush 3D dome.</div>
+                </div>
               </div>
-              <div className="text-[11px] mt-1 text-slate-300">
-                {clearanceData.minClearance >= 5.0 ? (
-                  "Optimal spacing. Ample negative space between petals."
-                ) : clearanceData.minClearance > 0 ? (
-                  `Caution: Closest blooms (Slot ${clearanceData.worstPair.i} & Slot ${clearanceData.worstPair.j}) are near boundary (${clearanceData.worstPair.dist} / ${clearanceData.worstPair.req} req).`
-                ) : (
-                  `Overlap Warning: Slot ${clearanceData.worstPair.i} and Slot ${clearanceData.worstPair.j} overlap by ${Math.abs(
-                    clearanceData.minClearance
-                  )} units. Petals may visibly intersect.`
-                )}
-              </div>
-            </div>
-
-            {/* Florist Spacing Guide */}
-            <div className="text-[10px] text-slate-400 space-y-1 bg-slate-900/60 p-2.5 rounded border border-slate-800">
-              <div className="font-semibold text-slate-300">Florist Spacing Tips:</div>
-              <div>• Lilies require ~54 units separation for wide reflexed petals.</div>
-              <div>• Roses nestle well in mid-flanks at ~42 units separation.</div>
-              <div>• Tilt Daisies 15°–35° forward toward the camera for radiant disks.</div>
-              <div>• Stagger blooms in depth (Z: -45 to +40) to build a lush 3D dome.</div>
-            </div>
-          </div>
+            </>
+          )}
         </aside>
 
         {/* ── Mobile & Tablet Collapsible Bottom Sheet (< 1280px) ── */}
@@ -2849,11 +3090,10 @@ export const BouquetPreviewStudio: React.FC = () => {
                   <button
                     key={idx}
                     onClick={() => selectSlot(idx)}
-                    className={`w-7 h-7 rounded text-[11px] font-bold transition flex items-center justify-center cursor-pointer ${
-                      isSelected
-                        ? "bg-cyan-600 text-white shadow ring-1 ring-cyan-400"
-                        : "bg-slate-800/90 text-slate-300 hover:bg-slate-700"
-                    }`}
+                    className={`w-7 h-7 rounded text-[11px] font-bold transition flex items-center justify-center cursor-pointer ${isSelected
+                      ? "bg-cyan-600 text-white shadow ring-1 ring-cyan-400"
+                      : "bg-slate-800/90 text-slate-300 hover:bg-slate-700"
+                      }`}
                     title={`Select Flower Slot ${idx}`}
                   >
                     {idx}
@@ -2880,159 +3120,190 @@ export const BouquetPreviewStudio: React.FC = () => {
             <div className="flex items-center border-b border-slate-800 bg-[#161b22] px-2 py-1 gap-1 overflow-x-auto flex-shrink-0">
               <button
                 onClick={() => setMobileActiveTab("transforms")}
-                className={`px-3 py-1 text-xs font-medium rounded transition flex items-center gap-1 whitespace-nowrap cursor-pointer ${
-                  mobileActiveTab === "transforms"
-                    ? "bg-cyan-950 border border-cyan-600/70 text-cyan-300 font-semibold"
-                    : "text-slate-400 hover:text-slate-200"
-                }`}
+                className={`px-3 py-1 text-xs font-medium rounded transition flex items-center gap-1 whitespace-nowrap cursor-pointer ${mobileActiveTab === "transforms"
+                  ? "bg-cyan-950 border border-cyan-600/70 text-cyan-300 font-semibold"
+                  : "text-slate-400 hover:text-slate-200"
+                  }`}
               >
                 <span>🌸</span>
-                <span>Transforms</span>
+                <span>{isAdmin ? "Transforms" : "Customize"}</span>
               </button>
               <button
                 onClick={() => setMobileActiveTab("slots")}
-                className={`px-3 py-1 text-xs font-medium rounded transition flex items-center gap-1 whitespace-nowrap cursor-pointer ${
-                  mobileActiveTab === "slots"
-                    ? "bg-cyan-950 border border-cyan-600/70 text-cyan-300 font-semibold"
-                    : "text-slate-400 hover:text-slate-200"
-                }`}
+                className={`px-3 py-1 text-xs font-medium rounded transition flex items-center gap-1 whitespace-nowrap cursor-pointer ${mobileActiveTab === "slots"
+                  ? "bg-cyan-950 border border-cyan-600/70 text-cyan-300 font-semibold"
+                  : "text-slate-400 hover:text-slate-200"
+                  }`}
               >
                 <span>🔢</span>
                 <span>6 Blooms</span>
               </button>
               <button
                 onClick={() => setMobileActiveTab("arrangements")}
-                className={`px-3 py-1 text-xs font-medium rounded transition flex items-center gap-1 whitespace-nowrap cursor-pointer ${
-                  mobileActiveTab === "arrangements"
-                    ? "bg-rose-950 border border-rose-600/70 text-rose-300 font-semibold"
-                    : "text-slate-400 hover:text-slate-200"
-                }`}
+                className={`px-3 py-1 text-xs font-medium rounded transition flex items-center gap-1 whitespace-nowrap cursor-pointer ${mobileActiveTab === "arrangements"
+                  ? "bg-rose-950 border border-rose-600/70 text-rose-300 font-semibold"
+                  : "text-slate-400 hover:text-slate-200"
+                  }`}
               >
                 <span>💐</span>
                 <span>10 Bouquets</span>
               </button>
-              <button
-                onClick={() => setMobileActiveTab("view")}
-                className={`px-3 py-1 text-xs font-medium rounded transition flex items-center gap-1 whitespace-nowrap cursor-pointer ${
-                  mobileActiveTab === "view"
+              {isAdmin && (
+                <button
+                  onClick={() => setMobileActiveTab("view")}
+                  className={`px-3 py-1 text-xs font-medium rounded transition flex items-center gap-1 whitespace-nowrap cursor-pointer ${mobileActiveTab === "view"
                     ? "bg-indigo-950 border border-indigo-600/70 text-indigo-300 font-semibold"
                     : "text-slate-400 hover:text-slate-200"
-                }`}
-              >
-                <span>⚙️</span>
-                <span>Spacing & View</span>
-              </button>
+                    }`}
+                >
+                  <span>⚙️</span>
+                  <span>Spacing & View</span>
+                </button>
+              )}
             </div>
           )}
 
           {/* Tab Body */}
           {mobileDrawerOpen && (
             <div className="flex-1 overflow-y-auto p-3 space-y-3">
-              {/* Tab 1: Transforms */}
+              {/* Tab 1: Transforms / Customize */}
               {mobileActiveTab === "transforms" && (
                 selectedSlot ? (
                   <div className="space-y-3">
-                    {/* Position X, Y, Z with touch steppers */}
+                    {/* Flower Species Selector */}
                     <div>
                       <label className="block text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-1">
-                        Bloom Position (X, Y, Z)
+                        Flower Type
                       </label>
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                        {(["x", "y", "z"] as const).map((axis) => (
-                          <div key={axis} className="flex items-center justify-between bg-slate-900/90 p-1.5 rounded border border-slate-800">
-                            <span className="text-xs font-mono font-bold text-slate-400 uppercase w-5 text-center">
-                              {axis}
-                            </span>
-                            <div className="flex items-center gap-1">
-                              <button
-                                onClick={() => nudgePosition(axis, -1)}
-                                className="w-8 h-8 rounded bg-slate-800 active:bg-slate-700 text-slate-200 font-bold text-base flex items-center justify-center transition cursor-pointer"
-                              >
-                                -
-                              </button>
-                              <input
-                                type="number"
-                                step="0.5"
-                                value={+selectedSlot.position[axis].toFixed(1)}
-                                onChange={(e) => {
-                                  const val = parseFloat(e.target.value) || 0;
-                                  const newPos = selectedSlot.position.clone();
-                                  newPos[axis] = val;
-                                  const stemVec = newPos.clone().sub(selectedSlot.stemBase);
-                                  const dist = stemVec.length();
-                                  const pitchX = -Math.atan2(stemVec.z, Math.max(1, stemVec.y));
-                                  const rollZ = -Math.atan2(stemVec.x, Math.max(1, stemVec.y));
-                                  const newRot = new THREE.Euler(pitchX, selectedSlot.rotation.y, rollZ);
-                                  const stemLengthFactor = +(dist / 140).toFixed(3);
-                                  handleUpdateSlot(
-                                    selectedSlot.index,
-                                    { position: newPos, rotation: newRot, stemLengthFactor },
-                                    true
-                                  );
-                                }}
-                                className="w-16 px-1 py-1 bg-slate-950 border border-slate-700 rounded text-center text-xs font-mono text-white focus:outline-none focus:border-cyan-500"
-                              />
-                              <button
-                                onClick={() => nudgePosition(axis, 1)}
-                                className="w-8 h-8 rounded bg-slate-800 active:bg-slate-700 text-slate-200 font-bold text-base flex items-center justify-center transition cursor-pointer"
-                              >
-                                +
-                              </button>
-                            </div>
-                          </div>
-                        ))}
+                      <div className="grid grid-cols-4 gap-1.5">
+                        {(["rose", "lily", "tulip", "daisy"] as FlowerType[]).map((sp) => {
+                          const isCurrent = selectedSlot.species === sp;
+                          return (
+                            <button
+                              key={sp}
+                              type="button"
+                              onClick={() => {
+                                handleUpdateSlot(selectedSlot.index, { species: sp }, true);
+                              }}
+                              className={`py-1.5 px-1 rounded text-xs font-medium flex flex-col items-center gap-0.5 border transition cursor-pointer ${isCurrent
+                                ? "bg-rose-950/80 border-rose-500 text-rose-300 ring-1 ring-rose-500/50"
+                                : "bg-slate-900 border-slate-800 text-slate-300 active:bg-slate-800"
+                                }`}
+                            >
+                              <span className="text-sm">{FLOWER_EMOJIS[sp] || "🌸"}</span>
+                              <span className="capitalize text-[10px]">{sp}</span>
+                            </button>
+                          );
+                        })}
                       </div>
                     </div>
 
-                    {/* Rotation Pitch, Yaw, Roll with touch steppers */}
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-1">
-                        Bloom Rotation (Pitch, Yaw, Roll °)
-                      </label>
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                        {[
-                          { axis: "x" as const, label: "Pitch X" },
-                          { axis: "y" as const, label: "Yaw Y" },
-                          { axis: "z" as const, label: "Roll Z" },
-                        ].map(({ axis, label }) => (
-                          <div key={axis} className="flex items-center justify-between bg-slate-900/90 p-1.5 rounded border border-slate-800">
-                            <span className="text-[10px] font-mono font-medium text-slate-400 w-12 truncate">
-                              {label}
-                            </span>
-                            <div className="flex items-center gap-1">
-                              <button
-                                onClick={() => nudgeRotation(axis, -15)}
-                                className="px-2 h-8 rounded bg-slate-800 active:bg-slate-700 text-slate-300 font-bold text-xs flex items-center justify-center transition cursor-pointer"
-                              >
-                                -15°
-                              </button>
-                              <input
-                                type="number"
-                                step="5"
-                                value={Math.round(THREE.MathUtils.radToDeg(selectedSlot.rotation[axis]))}
-                                onChange={(e) => {
-                                  const deg = parseFloat(e.target.value) || 0;
-                                  const rad = THREE.MathUtils.degToRad(deg);
-                                  const newRot = selectedSlot.rotation.clone();
-                                  newRot[axis] = rad;
-                                  handleUpdateSlot(selectedSlot.index, { rotation: newRot }, true);
-                                }}
-                                className="w-14 px-1 py-1 bg-slate-950 border border-slate-700 rounded text-center text-xs font-mono text-white focus:outline-none focus:border-cyan-500"
-                              />
-                              <button
-                                onClick={() => nudgeRotation(axis, 15)}
-                                className="px-2 h-8 rounded bg-slate-800 active:bg-slate-700 text-slate-300 font-bold text-xs flex items-center justify-center transition cursor-pointer"
-                              >
-                                +15°
-                              </button>
-                            </div>
+                    {/* Technical Position & Rotation steppers (Admin authoring only) */}
+                    {isAdmin && (
+                      <>
+                        {/* Position X, Y, Z with touch steppers */}
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-1">
+                            Bloom Position (X, Y, Z)
+                          </label>
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                            {(["x", "y", "z"] as const).map((axis) => (
+                              <div key={axis} className="flex items-center justify-between bg-slate-900/90 p-1.5 rounded border border-slate-800">
+                                <span className="text-xs font-mono font-bold text-slate-400 uppercase w-5 text-center">
+                                  {axis}
+                                </span>
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    onClick={() => nudgePosition(axis, -1)}
+                                    className="w-8 h-8 rounded bg-slate-800 active:bg-slate-700 text-slate-200 font-bold text-base flex items-center justify-center transition cursor-pointer"
+                                  >
+                                    -
+                                  </button>
+                                  <input
+                                    type="number"
+                                    step="0.5"
+                                    value={+selectedSlot.position[axis].toFixed(1)}
+                                    onChange={(e) => {
+                                      const val = parseFloat(e.target.value) || 0;
+                                      const newPos = selectedSlot.position.clone();
+                                      newPos[axis] = val;
+                                      const stemVec = newPos.clone().sub(selectedSlot.stemBase);
+                                      const dist = stemVec.length();
+                                      const pitchX = -Math.atan2(stemVec.z, Math.max(1, stemVec.y));
+                                      const rollZ = -Math.atan2(stemVec.x, Math.max(1, stemVec.y));
+                                      const newRot = new THREE.Euler(pitchX, selectedSlot.rotation.y, rollZ);
+                                      const stemLengthFactor = +(dist / 140).toFixed(3);
+                                      handleUpdateSlot(
+                                        selectedSlot.index,
+                                        { position: newPos, rotation: newRot, stemLengthFactor },
+                                        true
+                                      );
+                                    }}
+                                    className="w-16 px-1 py-1 bg-slate-950 border border-slate-700 rounded text-center text-xs font-mono text-white focus:outline-none focus:border-cyan-500"
+                                  />
+                                  <button
+                                    onClick={() => nudgePosition(axis, 1)}
+                                    className="w-8 h-8 rounded bg-slate-800 active:bg-slate-700 text-slate-200 font-bold text-base flex items-center justify-center transition cursor-pointer"
+                                  >
+                                    +
+                                  </button>
+                                </div>
+                              </div>
+                            ))}
                           </div>
-                        ))}
-                      </div>
-                    </div>
+                        </div>
+
+                        {/* Rotation Pitch, Yaw, Roll with touch steppers */}
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-1">
+                            Bloom Rotation (Pitch, Yaw, Roll °)
+                          </label>
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                            {[
+                              { axis: "x" as const, label: "Pitch X" },
+                              { axis: "y" as const, label: "Yaw Y" },
+                              { axis: "z" as const, label: "Roll Z" },
+                            ].map(({ axis, label }) => (
+                              <div key={axis} className="flex items-center justify-between bg-slate-900/90 p-1.5 rounded border border-slate-800">
+                                <span className="text-[10px] font-mono font-medium text-slate-400 w-12 truncate">
+                                  {label}
+                                </span>
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    onClick={() => nudgeRotation(axis, -15)}
+                                    className="px-2 h-8 rounded bg-slate-800 active:bg-slate-700 text-slate-300 font-bold text-xs flex items-center justify-center transition cursor-pointer"
+                                  >
+                                    -15°
+                                  </button>
+                                  <input
+                                    type="number"
+                                    step="5"
+                                    value={Math.round(THREE.MathUtils.radToDeg(selectedSlot.rotation[axis]))}
+                                    onChange={(e) => {
+                                      const deg = parseFloat(e.target.value) || 0;
+                                      const rad = THREE.MathUtils.degToRad(deg);
+                                      const newRot = selectedSlot.rotation.clone();
+                                      newRot[axis] = rad;
+                                      handleUpdateSlot(selectedSlot.index, { rotation: newRot }, true);
+                                    }}
+                                    className="w-14 px-1 py-1 bg-slate-950 border border-slate-700 rounded text-center text-xs font-mono text-white focus:outline-none focus:border-cyan-500"
+                                  />
+                                  <button
+                                    onClick={() => nudgeRotation(axis, 15)}
+                                    className="px-2 h-8 rounded bg-slate-800 active:bg-slate-700 text-slate-300 font-bold text-xs flex items-center justify-center transition cursor-pointer"
+                                  >
+                                    +15°
+                                  </button>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      </>
+                    )}
 
                     {/* Scale & Stem Reach sliders */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                    <div className={`grid ${isAdmin ? "grid-cols-1 sm:grid-cols-2" : "grid-cols-1"} gap-3 pt-1`}>
                       <div>
                         <div className="flex items-center justify-between mb-1">
                           <span className="text-[11px] font-semibold text-slate-400 uppercase">Scale</span>
@@ -3051,31 +3322,33 @@ export const BouquetPreviewStudio: React.FC = () => {
                           className="w-full accent-cyan-500 h-2 bg-slate-800 rounded-lg cursor-pointer"
                         />
                       </div>
-                      <div>
-                        <div className="flex items-center justify-between mb-1">
-                          <span className="text-[11px] font-semibold text-slate-400 uppercase">Stem Reach</span>
-                          <span className="text-xs font-mono text-cyan-300">{(selectedSlot.stemLengthFactor).toFixed(2)}x</span>
+                      {isAdmin && (
+                        <div>
+                          <div className="flex items-center justify-between mb-1">
+                            <span className="text-[11px] font-semibold text-slate-400 uppercase">Stem Reach</span>
+                            <span className="text-xs font-mono text-cyan-300">{(selectedSlot.stemLengthFactor).toFixed(2)}x</span>
+                          </div>
+                          <input
+                            type="range"
+                            min="0.55"
+                            max="1.50"
+                            step="0.01"
+                            value={selectedSlot.stemLengthFactor}
+                            onChange={(e) => {
+                              const factor = parseFloat(e.target.value) || 1.0;
+                              handleUpdateSlot(selectedSlot.index, { stemLengthFactor: factor }, true);
+                            }}
+                            className="w-full accent-cyan-500 h-2 bg-slate-800 rounded-lg cursor-pointer"
+                          />
                         </div>
-                        <input
-                          type="range"
-                          min="0.55"
-                          max="1.50"
-                          step="0.01"
-                          value={selectedSlot.stemLengthFactor}
-                          onChange={(e) => {
-                            const factor = parseFloat(e.target.value) || 1.0;
-                            handleUpdateSlot(selectedSlot.index, { stemLengthFactor: factor }, true);
-                          }}
-                          className="w-full accent-cyan-500 h-2 bg-slate-800 rounded-lg cursor-pointer"
-                        />
-                      </div>
+                      )}
                     </div>
 
                     <button
                       onClick={handleResetFlower}
                       className="w-full py-2 text-xs font-medium text-slate-300 hover:text-white bg-slate-800/80 active:bg-slate-700 border border-slate-700 rounded-lg transition cursor-pointer"
                     >
-                      Reset This Flower to Default
+                      {isAdmin ? "Reset Selected Flower to Default" : "Reset This Flower to Official Design"}
                     </button>
                   </div>
                 ) : (
@@ -3098,11 +3371,10 @@ export const BouquetPreviewStudio: React.FC = () => {
                           selectSlot(slot.index);
                           setMobileActiveTab("transforms");
                         }}
-                        className={`p-2.5 rounded-lg border cursor-pointer transition ${
-                          isSelected
-                            ? "bg-cyan-950/70 border-cyan-500 text-white shadow ring-1 ring-cyan-500/50"
-                            : "bg-slate-900/70 border-slate-800 text-slate-300 active:bg-slate-800"
-                        }`}
+                        className={`p-2.5 rounded-lg border cursor-pointer transition ${isSelected
+                          ? "bg-cyan-950/70 border-cyan-500 text-white shadow ring-1 ring-cyan-500/50"
+                          : "bg-slate-900/70 border-slate-800 text-slate-300 active:bg-slate-800"
+                          }`}
                       >
                         <div className="flex items-center gap-2 mb-1">
                           <span className="text-xl">{emoji}</span>
@@ -3133,21 +3405,19 @@ export const BouquetPreviewStudio: React.FC = () => {
                         <button
                           key={id}
                           onClick={() => handleSelectComposition(id)}
-                          className={`text-left p-2 rounded-lg text-xs transition flex items-center justify-between cursor-pointer ${
-                            isSelected
-                              ? "bg-rose-950/80 border border-rose-600/70 text-white font-medium"
-                              : "bg-slate-900/60 border border-slate-800 text-slate-300 active:bg-slate-800"
-                          }`}
+                          className={`text-left p-2 rounded-lg text-xs transition flex items-center justify-between cursor-pointer ${isSelected
+                            ? "bg-rose-950/80 border border-rose-600/70 text-white font-medium"
+                            : "bg-slate-900/60 border border-slate-800 text-slate-300 active:bg-slate-800"
+                            }`}
                         >
                           <div className="flex items-center gap-2 truncate">
                             <span>{FLOWER_EMOJIS[comp.primarySpecies]}{FLOWER_EMOJIS[comp.secondarySpecies]}</span>
                             <span className="truncate">{comp.title}</span>
                           </div>
-                          <span className={`text-[10px] px-1.5 py-0.2 rounded font-mono ${
-                            clearance.isCollisionFree
-                              ? "bg-emerald-950 text-emerald-400 border border-emerald-800"
-                              : "bg-rose-950 text-rose-300 border border-rose-800"
-                          }`}>
+                          <span className={`text-[10px] px-1.5 py-0.2 rounded font-mono ${clearance.isCollisionFree
+                            ? "bg-emerald-950 text-emerald-400 border border-emerald-800"
+                            : "bg-rose-950 text-rose-300 border border-rose-800"
+                            }`}>
                             {clearance.minClearance > 0 ? `+${clearance.minClearance}` : clearance.minClearance}
                           </span>
                         </button>
@@ -3205,13 +3475,12 @@ export const BouquetPreviewStudio: React.FC = () => {
               {mobileActiveTab === "view" && (
                 <div className="space-y-3">
                   {/* Clearance Card */}
-                  <div className={`p-2.5 rounded-lg border text-xs ${
-                    clearanceData.minClearance >= 5.0
-                      ? "bg-emerald-950/40 border-emerald-800/80 text-emerald-200"
-                      : clearanceData.minClearance > 0
+                  <div className={`p-2.5 rounded-lg border text-xs ${clearanceData.minClearance >= 5.0
+                    ? "bg-emerald-950/40 border-emerald-800/80 text-emerald-200"
+                    : clearanceData.minClearance > 0
                       ? "bg-amber-950/40 border-amber-800/80 text-amber-200"
                       : "bg-rose-950/60 border-rose-700 text-rose-200"
-                  }`}>
+                    }`}>
                     <div className="font-semibold flex items-center justify-between">
                       <span>Min Physical Clearance:</span>
                       <span className="font-mono text-sm">{clearanceData.minClearance > 0 ? `+${clearanceData.minClearance}` : clearanceData.minClearance} units</span>
@@ -3225,41 +3494,37 @@ export const BouquetPreviewStudio: React.FC = () => {
                   <div className="grid grid-cols-2 gap-2">
                     <button
                       onClick={handleToggleFoliage}
-                      className={`py-2 px-2.5 rounded-lg text-xs font-medium border transition cursor-pointer ${
-                        showFoliage
-                          ? "bg-emerald-950/80 border-emerald-600 text-emerald-300"
-                          : "bg-slate-900 border-slate-800 text-slate-400"
-                      }`}
+                      className={`py-2 px-2.5 rounded-lg text-xs font-medium border transition cursor-pointer ${showFoliage
+                        ? "bg-emerald-950/80 border-emerald-600 text-emerald-300"
+                        : "bg-slate-900 border-slate-800 text-slate-400"
+                        }`}
                     >
                       🌿 Foliage {showFoliage ? "On" : "Off"}
                     </button>
                     <button
                       onClick={() => setShowCollisionBounds((v) => !v)}
-                      className={`py-2 px-2.5 rounded-lg text-xs font-medium border transition cursor-pointer ${
-                        showCollisionBounds
-                          ? "bg-rose-950/80 border-rose-600 text-rose-300"
-                          : "bg-slate-900 border-slate-800 text-slate-400"
-                      }`}
+                      className={`py-2 px-2.5 rounded-lg text-xs font-medium border transition cursor-pointer ${showCollisionBounds
+                        ? "bg-rose-950/80 border-rose-600 text-rose-300"
+                        : "bg-slate-900 border-slate-800 text-slate-400"
+                        }`}
                     >
                       🎯 Wireframes {showCollisionBounds ? "On" : "Off"}
                     </button>
                     <button
                       onClick={() => setEnableSway((v) => !v)}
-                      className={`py-2 px-2.5 rounded-lg text-xs font-medium border transition cursor-pointer ${
-                        enableSway
-                          ? "bg-indigo-950/80 border-indigo-600 text-indigo-300"
-                          : "bg-slate-900 border-slate-800 text-slate-400"
-                      }`}
+                      className={`py-2 px-2.5 rounded-lg text-xs font-medium border transition cursor-pointer ${enableSway
+                        ? "bg-indigo-950/80 border-indigo-600 text-indigo-300"
+                        : "bg-slate-900 border-slate-800 text-slate-400"
+                        }`}
                     >
                       🌊 Sway {enableSway ? "On" : "Off"}
                     </button>
                     <button
                       onClick={() => setSnapEnabled((v) => !v)}
-                      className={`py-2 px-2.5 rounded-lg text-xs font-medium border transition cursor-pointer ${
-                        snapEnabled
-                          ? "bg-amber-950/80 border-amber-600 text-amber-300"
-                          : "bg-slate-900 border-slate-800 text-slate-400"
-                      }`}
+                      className={`py-2 px-2.5 rounded-lg text-xs font-medium border transition cursor-pointer ${snapEnabled
+                        ? "bg-amber-950/80 border-amber-600 text-amber-300"
+                        : "bg-slate-900 border-slate-800 text-slate-400"
+                        }`}
                     >
                       🧲 Snap {snapEnabled ? "On" : "Off"}
                     </button>
@@ -3275,11 +3540,10 @@ export const BouquetPreviewStudio: React.FC = () => {
                         <button
                           key={mode}
                           onClick={() => handleSetVisibilityMode(mode)}
-                          className={`py-1.5 px-2 rounded text-[11px] font-medium transition cursor-pointer ${
-                            visibilityMode === mode
-                              ? "bg-purple-600 text-white"
-                              : "bg-slate-900 border border-slate-800 text-slate-300"
-                          }`}
+                          className={`py-1.5 px-2 rounded text-[11px] font-medium transition cursor-pointer ${visibilityMode === mode
+                            ? "bg-purple-600 text-white"
+                            : "bg-slate-900 border border-slate-800 text-slate-300"
+                            }`}
                         >
                           {mode === "all" ? "All (6)" : mode === "selected" ? "Selected" : "+ Neighbours"}
                         </button>
@@ -3308,6 +3572,73 @@ export const BouquetPreviewStudio: React.FC = () => {
           )}
         </div>
       </div>
+      {/* ── Admin Passcode Modal ── */}
+      {isAdminModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+          <div className="w-full max-w-sm rounded-lg bg-[#1a202c] border border-slate-700 p-5 shadow-2xl">
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="text-sm font-semibold text-rose-300 flex items-center gap-2">
+                <span>🔐</span>
+                <span>Admin Passcode Unlock</span>
+              </h3>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsAdminModalOpen(false);
+                  setAdminError(null);
+                }}
+                className="text-slate-400 hover:text-white text-xs cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+            <p className="text-xs text-slate-400 mb-4">
+              Enter the project admin passcode to authorize official catalogue authoring and write changes to src/data/bouquetCompositions.json.
+            </p>
+            <form onSubmit={handleAdminLogin} className="space-y-3">
+              {!isPasscodeConfigured && (
+                <div className="text-xs text-amber-400 bg-amber-950/40 border border-amber-800/60 rounded p-2">
+                  Admin authentication is not configured in server environment variables (requires MI_AMOR_ADMIN_PASSCODE and MI_AMOR_ADMIN_SECRET in .env.local).
+                </div>
+              )}
+              <div>
+                <input
+                  type="password"
+                  value={adminPasscode}
+                  onChange={(e) => setAdminPasscode(e.target.value)}
+                  placeholder="Admin Passcode"
+                  autoFocus
+                  className="w-full px-3 py-2 text-xs rounded bg-slate-900 border border-slate-700 text-white placeholder-slate-500 focus:outline-none focus:border-rose-500"
+                />
+              </div>
+              {adminError && (
+                <div className="text-xs text-rose-400 bg-rose-950/50 border border-rose-900 rounded p-2">
+                  {adminError}
+                </div>
+              )}
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsAdminModalOpen(false);
+                    setAdminError(null);
+                  }}
+                  className="px-3 py-1.5 text-xs text-slate-300 hover:text-white bg-slate-800 rounded cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isAuthenticating}
+                  className="px-4 py-1.5 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-500 rounded disabled:opacity-50 cursor-pointer"
+                >
+                  {isAuthenticating ? "Authenticating..." : "Unlock"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

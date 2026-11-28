@@ -52,7 +52,6 @@ async function runTests() {
       const aspect = vp.cw / vp.ch;
       let viewW: number;
       let viewH: number;
-      let centerY: number;
 
       if (aspect >= thresholdAspect) {
         viewH = targetLandH;
@@ -63,7 +62,7 @@ async function runTests() {
       }
 
       const desktopShift = 0.08 + Math.max(0, (1080 - vp.ch) / 1080) * 0.08;
-      centerY = COMP_CENTER_Y - desktopShift * viewH;
+      const centerY = COMP_CENTER_Y - desktopShift * viewH;
 
       const toScreenY = (wy: number) => {
         const ndc = (wy - centerY) / (viewH / 2.0);

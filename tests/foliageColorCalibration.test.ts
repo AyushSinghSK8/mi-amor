@@ -91,7 +91,6 @@ function runTests() {
     // Foliage points in Rose: from index 5450 (after 450 dust + 5000 soil) up to Section 4 bloom
     // Index 5450 to 5450 + stem + calyx + leaves (~9000)
     let maxStemG = 0;
-    let maxLeafG = 0;
     let countFoliage = 0;
 
     // In Rose, Y < 10 holds all stem and leaves (flower head sits at Y >= 10 to 120)

@@ -28,10 +28,13 @@ import {
   deserializeComposition,
   SerializedBouquetCatalog,
   SerializedCompositionConfig,
-  getStoredBouquetCatalog,
-  setStoredBouquetCatalog,
   setStoredLiveKitActivation,
 } from "./bouquetCompositions";
+import {
+  resolveActiveCatalog,
+  resolveBouquetComposition,
+  PERSONAL_OVERRIDES_STORAGE_KEY,
+} from "@/lib/bouquet/bouquetCatalogManager";
 import { SharedBouquetComposer } from "./Bouquet";
 import { FlowerType } from "./types";
 import { CurlPollenSystem } from "../visuals/CurlPollenSystem";
@@ -215,7 +218,7 @@ export function BouquetViewer() {
     if (customComposition && customComposition.id === selectedId) {
       return customComposition;
     }
-    return catalog[selectedId] || BOUQUET_COMPOSITIONS[selectedId] || BOUQUET_COMPOSITIONS.lily_rose;
+    return catalog[selectedId] || resolveBouquetComposition(selectedId, "personal");
   }, [catalog, customComposition, selectedId]);
 
   // Toast notification
@@ -232,70 +235,58 @@ export function BouquetViewer() {
     let isMounted = true;
 
     async function loadInitialData() {
-      let loadedCatalog: SerializedBouquetCatalog | null = null;
-      const localData = getStoredBouquetCatalog();
-      const localTimestamp = localData?.lastModified ? new Date(localData.lastModified).getTime() : 0;
-
-      // 1. Try local API
-      try {
-        const res = await fetch("/api/bouquet-compositions", { cache: "no-store" });
-        if (res.ok) {
-          const data = await res.json();
-          if (data?.catalog?.compositions) {
-            const apiTimestamp = data.catalog.lastModified ? new Date(data.catalog.lastModified).getTime() : 0;
-            if (data.source === "disk" && apiTimestamp >= localTimestamp) {
-              loadedCatalog = data.catalog;
-            } else if (localData && localTimestamp > 0) {
-              loadedCatalog = localData;
-            } else {
-              loadedCatalog = data.catalog;
-            }
-
-            // Backfill localStorage with authoritative server data if loaded from API
-            if (loadedCatalog === data.catalog) {
-              setStoredBouquetCatalog(data.catalog);
-              if (data.activeLiveKit?.mode) {
-                setStoredLiveKitActivation(data.activeLiveKit);
-              }
-            }
-          }
-        }
-      } catch {
-        if (localData) {
-          loadedCatalog = localData;
-        }
+      // 1. Resolve personal catalog (official designs + recipient overrides)
+      const resolvedCatalog = resolveActiveCatalog("personal");
+      if (isMounted) {
+        setCatalog(resolvedCatalog);
       }
 
-      if (!loadedCatalog && localData) {
-        loadedCatalog = localData;
-      }
-
-      // Check URL query parameters for active composition
-      let initialId = selectedId;
+      // 2. Check URL query parameters for active composition
       if (typeof window !== "undefined") {
         const params = new URLSearchParams(window.location.search);
         const compParam = params.get("comp") as BouquetCompositionId | null;
         if (compParam && ALL_COMPOSITION_IDS.includes(compParam)) {
-          initialId = compParam;
           setSelectedId(compParam);
         }
       }
 
-      if (loadedCatalog?.compositions && isMounted) {
-        const deserialized = deserializeCatalog(loadedCatalog);
-        setCatalog(deserialized);
-        if (initialId && initialId !== selectedId) {
-          setSelectedId(initialId);
+      // 3. Check for LiveKit activation updates from server
+      try {
+        const res = await fetch("/api/bouquet-compositions", { cache: "no-store" });
+        if (res.ok) {
+          const data = await res.json();
+          if (data?.activeLiveKit?.mode && isMounted) {
+            setStoredLiveKitActivation(data.activeLiveKit);
+          }
         }
+      } catch {
+        // Fallback to active catalog
       }
     }
 
     loadInitialData();
+
+    // Cross-tab live synchronization for personal overrides
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key === PERSONAL_OVERRIDES_STORAGE_KEY) {
+        if (isMounted) {
+          const updated = resolveActiveCatalog("personal");
+          setCatalog(updated);
+        }
+      }
+    };
+
+    if (typeof window !== "undefined") {
+      window.addEventListener("storage", handleStorage);
+    }
+
     return () => {
       isMounted = false;
+      if (typeof window !== "undefined") {
+        window.removeEventListener("storage", handleStorage);
+      }
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [selectedId]);
 
   // ── JSON Import Handlers ──
   const processImportedJSONText = useCallback(

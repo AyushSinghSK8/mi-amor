@@ -7,6 +7,7 @@ import FlowerGarden from "@/components/garden/FlowerGarden";
 import GardenOverlay from "@/components/garden/GardenOverlay";
 import VideoCallRoom from "@/components/call/VideoCallRoom";
 import { FlowerType } from "@/components/garden/flowers/types";
+import { migrateLegacyStorageIfNeeded } from "@/lib/bouquet/bouquetCatalogManager";
 
 export type Scene = "landing" | "selection" | "garden" | "call";
 
@@ -104,24 +105,35 @@ export default function MiAmorApp({
     []
   );
 
-  // Tag initial history state on mount without creating a duplicate entry
+  // Tag initial history state on mount without creating a duplicate entry or clobbering Next.js router state
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const currentState = window.history.state as { scene?: string; flower?: string } | null;
-    if (!currentState || currentState.scene !== initialScene) {
-      const url = new URL(window.location.href);
-      if (initialScene !== "landing" && !url.searchParams.has("scene")) {
-        url.searchParams.set("scene", initialScene);
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      const currentState = window.history.state as Record<string, unknown> | null;
+      if (!currentState || currentState.scene !== initialScene) {
+        const url = new URL(window.location.href);
+        if (initialScene !== "landing" && !url.searchParams.has("scene")) {
+          url.searchParams.set("scene", initialScene);
+        }
+        if (initialFlower && !url.searchParams.has("flower")) {
+          url.searchParams.set("flower", initialFlower);
+        }
+        window.history.replaceState(
+          {
+            ...(currentState && typeof currentState === "object" ? currentState : {}),
+            scene: initialScene,
+            flower: initialFlower,
+          },
+          "",
+          url.toString(),
+        );
       }
-      if (initialFlower && !url.searchParams.has("flower")) {
-        url.searchParams.set("flower", initialFlower);
-      }
-      window.history.replaceState(
-        { scene: initialScene, flower: initialFlower },
-        "",
-        url.toString()
-      );
-    }
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [initialScene, initialFlower]);
 
   // Handle browser Back / Forward (popstate) navigation
@@ -129,17 +141,17 @@ export default function MiAmorApp({
     const state = event.state as { scene?: string; flower?: string } | null;
     const targetScene: Scene =
       state?.scene === "call" ||
-      state?.scene === "garden" ||
-      state?.scene === "selection" ||
-      state?.scene === "landing"
+        state?.scene === "garden" ||
+        state?.scene === "selection" ||
+        state?.scene === "landing"
         ? state.scene
         : getSceneFromUrl();
 
     const targetFlower =
       state?.flower === "rose" ||
-      state?.flower === "daisy" ||
-      state?.flower === "tulip" ||
-      state?.flower === "lily"
+        state?.flower === "daisy" ||
+        state?.flower === "tulip" ||
+        state?.flower === "lily"
         ? state.flower
         : getFlowerFromUrl(selectedFlowerRef.current);
 
@@ -181,6 +193,17 @@ export default function MiAmorApp({
     } catch {
       setScene(targetScene);
       isNavigatingViaPopstateRef.current = false;
+    }
+  }, []);
+
+  // One safe migration trigger at root application initialization
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      try {
+        migrateLegacyStorageIfNeeded();
+      } catch (err) {
+        console.warn("MiAmorApp: Non-fatal storage migration notice:", err);
+      }
     }
   }, []);
 

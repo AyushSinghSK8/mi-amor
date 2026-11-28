@@ -111,13 +111,13 @@ export default function FlowerGarden({
           backdrop = new AtmosphericBackdrop({ tier: initialTier });
           // Species-harmonized subtle ambient illumination palette (low saturation, soft warmth)
           const SPECIES_GLOW_COLORS: Record<FlowerType, { r: number; g: number; b: number }> = {
-            lily: { r: 0.13, g: 0.12, b: 0.16 },   // Ethereal silver-violet aura
-            rose: { r: 0.15, g: 0.10, b: 0.12 },   // Romantic blush-rose back-radiance
-            daisy: { r: 0.15, g: 0.13, b: 0.10 },  // Morning sunlit golden warmth
-            tulip: { r: 0.14, g: 0.10, b: 0.15 },  // Royal twilight orchid / coral
+            lily: { r: 0.19, g: 0.18, b: 0.24 },   // Ethereal silver-violet aura
+            rose: { r: 0.22, g: 0.14, b: 0.17 },   // Romantic blush-rose back-radiance
+            daisy: { r: 0.22, g: 0.19, b: 0.14 },  // Morning sunlit golden warmth
+            tulip: { r: 0.21, g: 0.14, b: 0.22 },  // Royal twilight orchid / coral
           };
-          const glowCol = SPECIES_GLOW_COLORS[flowerType] ?? { r: 0.14, g: 0.11, b: 0.13 };
-          backdrop.setFlowerGlowColor(glowCol.r, glowCol.g, glowCol.b);
+          const glowCol = SPECIES_GLOW_COLORS[flowerType] ?? { r: 0.19, g: 0.17, b: 0.20 };
+          backdrop.setFlowerIllumination(0, COMP_CENTER_Y, 300, 340, glowCol);
           scene.add(backdrop.mesh);
 
           // Layers 1 & 3: TouchDesigner Curl Pollen System

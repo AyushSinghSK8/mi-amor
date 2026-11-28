@@ -436,16 +436,24 @@ export const BOUQUET_COMPOSITIONS: Record<BouquetCompositionId, BouquetCompositi
 /**
  * Returns the art-directed composition for any primary and secondary flower species.
  * Order-independent (e.g. rose + lily resolves to lily_rose).
+ * Optionally checks an isolated transient catalog (e.g. from peer LiveKit data)
+ * without touching module-level ACTIVE_BOUQUET_COMPOSITIONS.
  */
 export function getBouquetComposition(
   primary: FlowerType,
   secondary?: FlowerType,
+  transientCatalog?: Partial<Record<BouquetCompositionId, BouquetCompositionConfig>> | null,
 ): BouquetCompositionConfig {
   const p = primary.toLowerCase();
   const s = (secondary || primary).toLowerCase();
 
   const key1 = `${p}_${s}` as BouquetCompositionId;
   const key2 = `${s}_${p}` as BouquetCompositionId;
+
+  if (transientCatalog) {
+    if (transientCatalog[key1]) return transientCatalog[key1]!;
+    if (transientCatalog[key2]) return transientCatalog[key2]!;
+  }
 
   if (ACTIVE_BOUQUET_COMPOSITIONS[key1]) {
     return ACTIVE_BOUQUET_COMPOSITIONS[key1];
@@ -459,7 +467,11 @@ export function getBouquetComposition(
   if (BOUQUET_COMPOSITIONS[key2]) {
     return BOUQUET_COMPOSITIONS[key2];
   }
-  return ACTIVE_BOUQUET_COMPOSITIONS.rose_rose || BOUQUET_COMPOSITIONS.rose_rose;
+  return (
+    (transientCatalog && transientCatalog.rose_rose) ||
+    ACTIVE_BOUQUET_COMPOSITIONS.rose_rose ||
+    BOUQUET_COMPOSITIONS.rose_rose
+  );
 }
 
 /**
@@ -658,7 +670,12 @@ export const BOUQUET_DIRTY_STORAGE_KEY = "mi_amor_bouquet_catalog_dirty_v1";
  */
 export function getStoredBouquetCatalog(): SerializedBouquetCatalog | null {
   if (typeof window === "undefined") return null;
-  const keys = [BOUQUET_CATALOG_STORAGE_KEY, BOUQUET_CATALOG_BACKUP_KEY, BOUQUET_DIRTY_STORAGE_KEY];
+  const keys = [
+    "mi_amor_official_catalog_v2",
+    BOUQUET_CATALOG_STORAGE_KEY,
+    BOUQUET_CATALOG_BACKUP_KEY,
+    BOUQUET_DIRTY_STORAGE_KEY,
+  ];
   for (const key of keys) {
     try {
       const raw = localStorage.getItem(key);

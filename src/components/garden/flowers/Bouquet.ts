@@ -302,6 +302,8 @@ export class SharedBouquetComposer {
   private forcedCompositionMode: "single" | "all" = "all";
   private forcedCompositionId: BouquetCompositionId | null = null;
   private forcedCompositionConfig: BouquetCompositionConfig | null = null;
+  private transientComposition: BouquetCompositionConfig | null = null;
+  private transientCatalog: Partial<Record<BouquetCompositionId, BouquetCompositionConfig>> | null = null;
   private primaryFlower: FlowerType = "rose";
   private secondaryFlower: FlowerType = "rose";
   private currentContributionsCount = 0;
@@ -322,6 +324,36 @@ export class SharedBouquetComposer {
   }
 
   /**
+   * Sets an isolated transient composition (e.g. from peer LiveKit data)
+   * without mutating the global ACTIVE_BOUQUET_COMPOSITIONS catalog.
+   */
+  public setTransientComposition(config: BouquetCompositionConfig | null): void {
+    this.transientComposition = config;
+    if (config) {
+      if (!this.transientCatalog) {
+        this.transientCatalog = {};
+      }
+      this.transientCatalog[config.id] = config;
+    }
+  }
+
+  /**
+   * Sets an isolated transient catalog (e.g. from peer LiveKit data)
+   * without mutating the global ACTIVE_BOUQUET_COMPOSITIONS catalog.
+   */
+  public setTransientCatalog(catalog: Partial<Record<BouquetCompositionId, BouquetCompositionConfig>> | null): void {
+    this.transientCatalog = catalog;
+  }
+
+  /**
+   * Clears any isolated transient composition and catalog state.
+   */
+  public clearTransientState(): void {
+    this.transientComposition = null;
+    this.transientCatalog = null;
+  }
+
+  /**
    * Configures LiveKit composition activation mode.
    * - "single": Pins the bouquet to a specific selected arrangement (exact slots, positions, foliage, ribbon).
    * - "all": Enables dynamic florist lookup from all 10 registered/saved arrangements based on flower pairings.
@@ -334,7 +366,11 @@ export class SharedBouquetComposer {
     if (mode === "single" && compositionIdOrConfig) {
       const config =
         typeof compositionIdOrConfig === "string"
-          ? ACTIVE_BOUQUET_COMPOSITIONS[compositionIdOrConfig] || BOUQUET_COMPOSITIONS[compositionIdOrConfig]
+          ? (this.transientComposition?.id === compositionIdOrConfig
+              ? this.transientComposition
+              : this.transientCatalog?.[compositionIdOrConfig] ||
+                ACTIVE_BOUQUET_COMPOSITIONS[compositionIdOrConfig] ||
+                BOUQUET_COMPOSITIONS[compositionIdOrConfig])
           : compositionIdOrConfig;
       this.forcedCompositionId = typeof compositionIdOrConfig === "string" ? compositionIdOrConfig : config?.id || null;
       this.forcedCompositionConfig = config || null;
@@ -346,7 +382,7 @@ export class SharedBouquetComposer {
       this.forcedCompositionId = null;
       this.forcedCompositionConfig = null;
       if (this.isBuilt) {
-        const comp = getBouquetComposition(this.primaryFlower, this.secondaryFlower);
+        const comp = getBouquetComposition(this.primaryFlower, this.secondaryFlower, this.transientCatalog);
         this.setComposition(comp);
       }
     }
@@ -393,7 +429,7 @@ export class SharedBouquetComposer {
     this.primaryFlower = primary;
     this.secondaryFlower = sec;
     this.currentSlotsOverride = slotsOverride ? [...slotsOverride] : undefined;
-    this.activeComposition = getBouquetComposition(primary, sec);
+    this.activeComposition = getBouquetComposition(primary, sec, this.transientCatalog);
     this.buildComposition(slotsOverride);
   }
 
@@ -436,7 +472,11 @@ export class SharedBouquetComposer {
   public setComposition(compositionIdOrConfig: BouquetCompositionId | BouquetCompositionConfig): void {
     const config =
       typeof compositionIdOrConfig === "string"
-        ? ACTIVE_BOUQUET_COMPOSITIONS[compositionIdOrConfig] || BOUQUET_COMPOSITIONS[compositionIdOrConfig]
+        ? (this.transientComposition?.id === compositionIdOrConfig
+            ? this.transientComposition
+            : this.transientCatalog?.[compositionIdOrConfig] ||
+              ACTIVE_BOUQUET_COMPOSITIONS[compositionIdOrConfig] ||
+              BOUQUET_COMPOSITIONS[compositionIdOrConfig])
         : compositionIdOrConfig;
     if (!config) return;
 
@@ -547,7 +587,7 @@ export class SharedBouquetComposer {
 
     const compConfig =
       this.activeComposition ||
-      getBouquetComposition(this.primaryFlower, this.secondaryFlower);
+      getBouquetComposition(this.primaryFlower, this.secondaryFlower, this.transientCatalog);
     const slotsToBuild = compConfig ? compConfig.slots : BOUQUET_BLOOM_SLOTS;
 
     // 1. Build the 6 intentional bloom slots using existing FlowerModel instances
@@ -556,6 +596,8 @@ export class SharedBouquetComposer {
       const override = slotsOverride?.find((s) => s.index === slotDef.index);
       if (override?.species) {
         flowerType = override.species;
+      } else if ("species" in slotDef && slotDef.species) {
+        flowerType = slotDef.species;
       } else {
         const isPrimarySlot =
           slotDef.index < 3 ||
@@ -949,124 +991,222 @@ export class SharedBouquetComposer {
   }
 
   /**
-   * Creates an elegant, prominent florist-style satin ribbon tie wrapped tightly around
-   * the gathered stem bundle, featuring wide double loops, a cinched knot, and flowing cascading tails.
+   * Resolves a sophisticated, double-faced florist satin palette coordinated with the bouquet's flower species.
+   */
+  public static getRibbonSatinPalette(
+    primary?: FlowerType,
+    secondary?: FlowerType,
+  ): { color: number; sheenColor: number; innerAccentColor: number } {
+    const p = primary || "rose";
+    const s = secondary || p;
+    const isRose = p === "rose" || s === "rose";
+    const isLily = p === "lily" || s === "lily";
+    const isTulip = p === "tulip" || s === "tulip";
+    const isDaisy = p === "daisy" || s === "daisy";
+
+    if (isRose && !isLily) {
+      // Rose-Blush Pearl Satin: delicate rose champagne with soft rose-gold specular sheen
+      return {
+        color: 0xfcf1f3,
+        sheenColor: 0xffeef2,
+        innerAccentColor: 0xf3dce0,
+      };
+    }
+    if (isLily && !isRose) {
+      // Alabaster Pearl Satin: luminous ivory with pure silk-pearl specular sheen
+      return {
+        color: 0xfbf8f5,
+        sheenColor: 0xffffff,
+        innerAccentColor: 0xebe4dc,
+      };
+    }
+    if (isTulip && !isRose) {
+      // Warm Peach Silk: warm champagne with soft coral-gold specular sheen
+      return {
+        color: 0xfcf3ec,
+        sheenColor: 0xfff6f0,
+        innerAccentColor: 0xf5ded0,
+      };
+    }
+    if (isDaisy) {
+      // French Cream Silk: warm cream with sunlit pearl specular sheen
+      return {
+        color: 0xfbf6ed,
+        sheenColor: 0xfffef7,
+        innerAccentColor: 0xf0e6d4,
+      };
+    }
+
+    // Universal Sophisticated Blush Ivory Satin (mixed bouquets)
+    return {
+      color: 0xfcf3f5,
+      sheenColor: 0xfff6f8,
+      innerAccentColor: 0xf0dce1,
+    };
+  }
+
+  /**
+   * Creates an elegant, realistic florist-style satin ribbon tie wrapped tightly around
+   * the gathered stem bundle, featuring tailored cuff wrapping, a cinched knot,
+   * natural curved double loops, and flowing cascading tails with swallowtail V-cuts.
    */
   private createRibbonTie(customRadius?: { top: number; bottom: number }): THREE.Group {
     const ribbon = new THREE.Group();
     ribbon.name = "RibbonTie";
 
-    const ribbonMaterial = new THREE.MeshStandardMaterial({
-      color: 0xfdf2f5, // Lustrous blush ivory satin
-      roughness: 0.22,
-      metalness: 0.16,
+    const palette = SharedBouquetComposer.getRibbonSatinPalette(this.primaryFlower, this.secondaryFlower);
+
+    // Primary double-faced satin fabric material with directional micro-fiber sheen and clearcoat
+    const ribbonMaterial = new THREE.MeshPhysicalMaterial({
+      color: palette.color,
+      roughness: 0.28,
+      metalness: 0.04,
+      clearcoat: 0.24,
+      clearcoatRoughness: 0.32,
+      sheen: 1.0,
+      sheenColor: new THREE.Color(palette.sheenColor),
+      sheenRoughness: 0.28,
+      side: THREE.DoubleSide,
+      shadowSide: THREE.DoubleSide,
+    });
+
+    // Inner accent material for the core knot and inner fold recesses to create soft contact depth
+    const ribbonAccentMaterial = new THREE.MeshPhysicalMaterial({
+      color: palette.innerAccentColor,
+      roughness: 0.35,
+      metalness: 0.04,
+      clearcoat: 0.12,
+      clearcoatRoughness: 0.40,
+      sheen: 0.85,
+      sheenColor: new THREE.Color(palette.sheenColor),
+      sheenRoughness: 0.32,
       side: THREE.DoubleSide,
     });
 
     const rTop = customRadius?.top ?? 7.6;
     const rBottom = customRadius?.bottom ?? 6.8;
 
-    // 1. Satin cylinder band wrapped tightly around gathered stem bundle at Y = 8
-    const bandGeom = new THREE.CylinderGeometry(rTop, rBottom, 13, 28, 1, true);
+    // 1. Tailored florist ribbon cuff wrapped around stem bundle with organic pleats & diagonal tape overlap
+    const bandGeom = this.buildRibbonBandGeometry(rTop, rBottom, 13.5, 32, 16);
     const bandMesh = new THREE.Mesh(bandGeom, ribbonMaterial);
-    bandMesh.position.set(0, 8, 0);
+    bandMesh.position.set(0, 0, 0);
     ribbon.add(bandMesh);
 
-    // Rolled accent rims at top and bottom of band
-    const rimTopGeom = new THREE.TorusGeometry(rTop + 0.08, 0.75, 10, 28);
+    // Refined rolled satin selvedge hems at top and bottom of band
+    const rimTopGeom = new THREE.TorusGeometry(rTop + 0.12, 0.65, 12, 32);
     rimTopGeom.rotateX(Math.PI / 2);
     const rimTop = new THREE.Mesh(rimTopGeom, ribbonMaterial);
     rimTop.position.set(0, 14.5, 0);
     ribbon.add(rimTop);
 
-    const rimBottomGeom = new THREE.TorusGeometry(rBottom + 0.08, 0.75, 10, 28);
+    const rimBottomGeom = new THREE.TorusGeometry(rBottom + 0.12, 0.65, 12, 32);
     rimBottomGeom.rotateX(Math.PI / 2);
     const rimBottom = new THREE.Mesh(rimBottomGeom, ribbonMaterial);
-    rimBottom.position.set(0, 1.5, 0);
+    rimBottom.position.set(0, 1.25, 0);
     ribbon.add(rimBottom);
 
-    // 2. Florist Bow Knot in center front with authentic cinched satin band
-    const knotGeom = new THREE.SphereGeometry(5.0, 16, 16);
-    knotGeom.scale(1.22, 0.95, 1.10);
+    // 2. Cinched florist bow knot in center front with organic gathering creases and fabric pillowed volume
+    const knotGeom = this.buildRibbonKnotGeometry(5.6, 7.6, 4.8, 14, 16);
     const knot = new THREE.Mesh(knotGeom, ribbonMaterial);
-    knot.position.set(0, 8.0, rTop + 0.6);
+    knot.position.set(0, 8.0, rTop + 0.7);
     ribbon.add(knot);
 
-    const knotBandGeom = new THREE.TorusGeometry(4.8, 0.65, 8, 20);
+    // Center vertical cinch band binding the knot
+    const knotBandGeom = new THREE.TorusGeometry(3.6, 0.55, 10, 24);
     knotBandGeom.rotateY(Math.PI / 2);
-    const knotBand = new THREE.Mesh(knotBandGeom, ribbonMaterial);
-    knotBand.position.set(0, 8.0, rTop + 0.6);
+    const knotBand = new THREE.Mesh(knotBandGeom, ribbonAccentMaterial);
+    knotBand.position.set(0, 8.0, rTop + 0.9);
+    knotBand.scale.set(0.9, 1.25, 0.9);
     ribbon.add(knotBand);
 
-    // 3. Double Florist Loops: Prominent Primary Loops + Inner Accent Volume Loops
-    // Left Primary Loop (wide prominent loop extending gracefully outward)
-    const primaryLoopGeom = new THREE.TorusGeometry(7.8, 1.6, 12, 28, Math.PI * 1.05);
-    const leftPrimaryLoop = new THREE.Mesh(primaryLoopGeom, ribbonMaterial);
-    leftPrimaryLoop.rotation.set(0.12, -Math.PI * 0.18, Math.PI * 0.32);
-    leftPrimaryLoop.position.set(-6.8, 10.2, rTop + 0.2);
-    leftPrimaryLoop.scale.set(1.25, 0.92, 1.10);
+    // 3. Double Florist Loops: Swept flat ribbon tape with transverse gutter curl
+    // Left Primary Loop (graceful, buoyant arc extending outward and upward)
+    const leftPrimaryCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, 7.8, rTop + 1.2),
+      new THREE.Vector3(-4.8, 9.6, rTop + 3.2),
+      new THREE.Vector3(-9.8, 12.0, rTop + 2.6),
+      new THREE.Vector3(-13.4, 10.4, rTop + 1.2),
+      new THREE.Vector3(-8.2, 7.0, rTop + 0.2),
+      new THREE.Vector3(-1.6, 6.8, rTop + 1.0),
+    ]);
+    const leftPrimaryGeom = this.buildRibbonStripGeometry(leftPrimaryCurve.getPoints(28), 6.8, 0, 0);
+    const leftPrimaryLoop = new THREE.Mesh(leftPrimaryGeom, ribbonMaterial);
+    leftPrimaryLoop.name = "RibbonLoop_PrimaryLeft";
     ribbon.add(leftPrimaryLoop);
 
-    // Right Primary Loop
-    const rightPrimaryLoop = new THREE.Mesh(primaryLoopGeom.clone(), ribbonMaterial);
-    rightPrimaryLoop.rotation.set(0.12, Math.PI - Math.PI * 0.18, -Math.PI * 0.32);
-    rightPrimaryLoop.position.set(6.8, 10.2, rTop + 0.2);
-    rightPrimaryLoop.scale.set(1.25, 0.92, 1.10);
+    // Right Primary Loop (complementary curve with subtle hand-tied organic variation)
+    const rightPrimaryCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, 7.8, rTop + 1.2),
+      new THREE.Vector3(4.8, 9.5, rTop + 3.1),
+      new THREE.Vector3(9.8, 11.8, rTop + 2.7),
+      new THREE.Vector3(13.2, 10.1, rTop + 1.4),
+      new THREE.Vector3(8.0, 6.8, rTop + 0.4),
+      new THREE.Vector3(1.6, 6.8, rTop + 1.0),
+    ]);
+    const rightPrimaryGeom = this.buildRibbonStripGeometry(rightPrimaryCurve.getPoints(28), 6.8, 0, 0);
+    const rightPrimaryLoop = new THREE.Mesh(rightPrimaryGeom, ribbonMaterial);
+    rightPrimaryLoop.name = "RibbonLoop_PrimaryRight";
     ribbon.add(rightPrimaryLoop);
 
-    // Inner Accent Loops (layered depth inside the bow)
-    const accentLoopGeom = new THREE.TorusGeometry(5.2, 1.3, 10, 24, Math.PI * 0.95);
-    const leftInnerLoop = new THREE.Mesh(accentLoopGeom, ribbonMaterial);
-    leftInnerLoop.rotation.set(-0.15, -Math.PI * 0.28, Math.PI * 0.22);
-    leftInnerLoop.position.set(-4.5, 7.8, rTop + 1.2);
-    leftInnerLoop.scale.set(1.15, 0.88, 1.05);
+    // Inner Accent Loops (nested layered depth inside the bow)
+    const leftInnerCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, 8.0, rTop + 1.6),
+      new THREE.Vector3(-3.2, 9.2, rTop + 3.6),
+      new THREE.Vector3(-7.2, 10.6, rTop + 3.2),
+      new THREE.Vector3(-9.2, 8.8, rTop + 1.8),
+      new THREE.Vector3(-5.2, 6.8, rTop + 1.2),
+      new THREE.Vector3(-1.0, 7.4, rTop + 1.4),
+    ]);
+    const leftInnerGeom = this.buildRibbonStripGeometry(leftInnerCurve.getPoints(24), 5.2, 0, 0);
+    const leftInnerLoop = new THREE.Mesh(leftInnerGeom, ribbonAccentMaterial);
+    leftInnerLoop.name = "RibbonLoop_InnerLeft";
     ribbon.add(leftInnerLoop);
 
-    const rightInnerLoop = new THREE.Mesh(accentLoopGeom.clone(), ribbonMaterial);
-    rightInnerLoop.rotation.set(-0.15, Math.PI - Math.PI * 0.28, -Math.PI * 0.22);
-    rightInnerLoop.position.set(4.5, 7.8, rTop + 1.2);
-    rightInnerLoop.scale.set(1.15, 0.88, 1.05);
+    const rightInnerCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, 8.0, rTop + 1.6),
+      new THREE.Vector3(3.2, 9.0, rTop + 3.5),
+      new THREE.Vector3(7.2, 10.4, rTop + 3.3),
+      new THREE.Vector3(9.0, 8.6, rTop + 2.0),
+      new THREE.Vector3(5.0, 6.6, rTop + 1.3),
+      new THREE.Vector3(1.0, 7.4, rTop + 1.4),
+    ]);
+    const rightInnerGeom = this.buildRibbonStripGeometry(rightInnerCurve.getPoints(24), 5.2, 0, 0);
+    const rightInnerLoop = new THREE.Mesh(rightInnerGeom, ribbonAccentMaterial);
+    rightInnerLoop.name = "RibbonLoop_InnerRight";
     ribbon.add(rightInnerLoop);
 
-    // 4. Wide, cascading satin ribbon tails with organic ripples
-    const tailWidth = 7.4;
-    const tailSegs = 14;
-
-    // Left cascading tail (28 units long)
-    const leftTailLength = 28.0;
-    const leftTailGeom = new THREE.PlaneGeometry(tailWidth, leftTailLength, 1, tailSegs);
-    const lPos = leftTailGeom.attributes.position;
-    for (let i = 0; i < lPos.count; i++) {
-      const y = lPos.getY(i);
-      const frac = (leftTailLength / 2 - y) / leftTailLength;
-      const waveZ = Math.sin(frac * Math.PI * 1.8) * 2.8;
-      const waveX = Math.sin(frac * Math.PI * 1.1) * -2.2;
-      lPos.setZ(i, waveZ);
-      lPos.setX(i, lPos.getX(i) + waveX);
-    }
-    leftTailGeom.computeVertexNormals();
+    // 4. Cascading Satin Ribbon Tails with Natural Drape, S-Curves, and Swallowtail (V-Notch) Cuts
+    // Left cascading tail (30 units long)
+    const leftTailCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(-2.8, 4.0, rTop + 0.8),
+      new THREE.Vector3(-3.8, 0.0, rTop + 2.2),
+      new THREE.Vector3(-5.8, -6.0, rTop + 2.8),
+      new THREE.Vector3(-7.2, -13.0, rTop + 2.0),
+      new THREE.Vector3(-6.2, -20.0, rTop + 1.2),
+      new THREE.Vector3(-5.0, -26.0, rTop + 1.8),
+    ]);
+    const leftTailGeom = this.buildRibbonStripGeometry(leftTailCurve.getPoints(24), 6.4, 0.32, 3.4);
     const leftTail = new THREE.Mesh(leftTailGeom, ribbonMaterial);
-    leftTail.position.set(-3.2, 2.0, rTop + 0.5);
-    leftTail.rotation.set(0.18, 0.12, -0.16);
+    leftTail.name = "RibbonTail_Left";
+    leftTail.position.set(0, 0, 0);
+    leftTail.rotation.set(0.14, 0.10, -0.12);
     leftTail.userData.baseRot = leftTail.rotation.clone();
     ribbon.add(leftTail);
 
-    // Right cascading tail (32 units long, slightly longer for natural asymmetry)
-    const rightTailLength = 32.0;
-    const rightTailGeom = new THREE.PlaneGeometry(tailWidth, rightTailLength, 1, tailSegs);
-    const rPos = rightTailGeom.attributes.position;
-    for (let i = 0; i < rPos.count; i++) {
-      const y = rPos.getY(i);
-      const frac = (rightTailLength / 2 - y) / rightTailLength;
-      const waveZ = Math.sin(frac * Math.PI * 1.8) * 3.2;
-      const waveX = Math.sin(frac * Math.PI * 1.1) * 2.4;
-      rPos.setZ(i, waveZ);
-      rPos.setX(i, rPos.getX(i) + waveX);
-    }
-    rightTailGeom.computeVertexNormals();
+    // Right cascading tail (35 units long, asymmetric length for natural floral drape)
+    const rightTailCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(2.8, 3.6, rTop + 0.8),
+      new THREE.Vector3(4.2, -1.0, rTop + 2.4),
+      new THREE.Vector3(6.8, -8.0, rTop + 3.2),
+      new THREE.Vector3(8.4, -16.0, rTop + 2.4),
+      new THREE.Vector3(7.6, -24.0, rTop + 1.6),
+      new THREE.Vector3(6.5, -31.0, rTop + 2.4),
+    ]);
+    const rightTailGeom = this.buildRibbonStripGeometry(rightTailCurve.getPoints(24), 6.4, -0.38, 3.8);
     const rightTail = new THREE.Mesh(rightTailGeom, ribbonMaterial);
-    rightTail.position.set(3.2, 1.0, rTop + 0.5);
-    rightTail.rotation.set(0.18, -0.12, 0.16);
+    rightTail.name = "RibbonTail_Right";
+    rightTail.position.set(0, 0, 0);
+    rightTail.rotation.set(0.14, -0.10, 0.12);
     rightTail.userData.baseRot = rightTail.rotation.clone();
     ribbon.add(rightTail);
 
@@ -1074,6 +1214,228 @@ export class SharedBouquetComposer {
 
     ribbon.scale.setScalar(this.options.baseScale);
     return ribbon;
+  }
+
+  /**
+   * Builds a curved ribbon strip BufferGeometry along a 3D path with transverse gutter curl and optional swallowtail notch.
+   */
+  private buildRibbonStripGeometry(
+    points: THREE.Vector3[],
+    width: number,
+    twistAngle = 0,
+    notchDepth = 0,
+  ): THREE.BufferGeometry {
+    const geom = new THREE.BufferGeometry();
+    const numLongitudinal = points.length;
+    const numTransverse = 4;
+    const vertices: number[] = [];
+    const normals: number[] = [];
+    const uvs: number[] = [];
+    const indices: number[] = [];
+
+    const up = new THREE.Vector3(0, 1, 0);
+
+    const tangents: THREE.Vector3[] = [];
+    for (let i = 0; i < numLongitudinal; i++) {
+      const prev = points[Math.max(0, i - 1)];
+      const next = points[Math.min(numLongitudinal - 1, i + 1)];
+      const t = new THREE.Vector3().subVectors(next, prev).normalize();
+      if (t.lengthSq() < 1e-4) t.set(0, 1, 0);
+      tangents.push(t);
+    }
+
+    for (let i = 0; i < numLongitudinal; i++) {
+      const pt = points[i];
+      const tangent = tangents[i];
+      const progress = i / (numLongitudinal - 1);
+      const currentTwist = twistAngle * progress;
+
+      const norm = new THREE.Vector3().crossVectors(tangent, up).normalize();
+      if (norm.lengthSq() < 1e-4) {
+        norm.crossVectors(tangent, new THREE.Vector3(0, 0, 1)).normalize();
+      }
+      const binorm = new THREE.Vector3().crossVectors(tangent, norm).normalize();
+
+      if (currentTwist !== 0) {
+        const cosT = Math.cos(currentTwist);
+        const sinT = Math.sin(currentTwist);
+        const twistedNorm = norm.clone().multiplyScalar(cosT).add(binorm.clone().multiplyScalar(sinT));
+        const twistedBinorm = binorm.clone().multiplyScalar(cosT).sub(norm.clone().multiplyScalar(sinT));
+        norm.copy(twistedNorm);
+        binorm.copy(twistedBinorm);
+      }
+
+      for (let j = 0; j <= numTransverse; j++) {
+        const uFrac = j / numTransverse;
+        const uOffset = (uFrac - 0.5) * width;
+        const gutter = (0.25 - (uFrac - 0.5) * (uFrac - 0.5)) * 0.55;
+
+        let longitudinalShift = 0;
+        if (notchDepth > 0 && progress > 0.82) {
+          const notchFactor = (progress - 0.82) / 0.18;
+          const centerDistance = Math.abs(uFrac - 0.5) * 2.0;
+          longitudinalShift = (1.0 - centerDistance) * notchDepth * notchFactor;
+        }
+
+        const vx = pt.x + binorm.x * uOffset + norm.x * gutter - tangent.x * longitudinalShift;
+        const vy = pt.y + binorm.y * uOffset + norm.y * gutter - tangent.y * longitudinalShift;
+        const vz = pt.z + binorm.z * uOffset + norm.z * gutter - tangent.z * longitudinalShift;
+
+        vertices.push(vx, vy, vz);
+        normals.push(norm.x, norm.y, norm.z);
+        uvs.push(uFrac, progress);
+      }
+    }
+
+    const vertsPerRow = numTransverse + 1;
+    for (let i = 0; i < numLongitudinal - 1; i++) {
+      for (let j = 0; j < numTransverse; j++) {
+        const a = i * vertsPerRow + j;
+        const b = (i + 1) * vertsPerRow + j;
+        const c = (i + 1) * vertsPerRow + (j + 1);
+        const d = i * vertsPerRow + (j + 1);
+
+        indices.push(a, b, d);
+        indices.push(b, c, d);
+      }
+    }
+
+    geom.setAttribute("position", new THREE.Float32BufferAttribute(vertices, 3));
+    geom.setAttribute("normal", new THREE.Float32BufferAttribute(normals, 3));
+    geom.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
+    geom.setIndex(indices);
+    geom.computeVertexNormals();
+
+    return geom;
+  }
+
+  /**
+   * Creates a tailored florist ribbon cuff wrapped around the stem gathering point.
+   */
+  private buildRibbonBandGeometry(
+    rTop: number,
+    rBottom: number,
+    height = 13.5,
+    radialSegs = 32,
+    heightSegs = 16,
+  ): THREE.BufferGeometry {
+    const geom = new THREE.BufferGeometry();
+    const vertices: number[] = [];
+    const normals: number[] = [];
+    const uvs: number[] = [];
+    const indices: number[] = [];
+
+    const yMin = 1.25;
+
+    for (let i = 0; i <= heightSegs; i++) {
+      const v = i / heightSegs;
+      const y = yMin + v * height;
+      const baseR = rBottom + (rTop - rBottom) * v;
+
+      let rimFlare = 0;
+      if (v > 0.85) {
+        rimFlare = 0.35 * Math.pow((v - 0.85) / 0.15, 2);
+      } else if (v < 0.15) {
+        rimFlare = 0.30 * Math.pow((0.15 - v) / 0.15, 2);
+      }
+
+      for (let j = 0; j <= radialSegs; j++) {
+        const u = j / radialSegs;
+        const theta = u * Math.PI * 2;
+
+        const pleats = Math.cos(12 * theta) * 0.16;
+        const spiralOverlap = Math.sin(2 * theta - v * Math.PI * 2.2) * 0.22;
+
+        const r = baseR + rimFlare + pleats + spiralOverlap;
+        const x = Math.sin(theta) * r;
+        const z = Math.cos(theta) * r;
+
+        vertices.push(x, y, z);
+        normals.push(Math.sin(theta), 0, Math.cos(theta));
+        uvs.push(u, v);
+      }
+    }
+
+    const rowSize = radialSegs + 1;
+    for (let i = 0; i < heightSegs; i++) {
+      for (let j = 0; j < radialSegs; j++) {
+        const a = i * rowSize + j;
+        const b = (i + 1) * rowSize + j;
+        const c = (i + 1) * rowSize + (j + 1);
+        const d = i * rowSize + (j + 1);
+
+        indices.push(a, b, d);
+        indices.push(b, c, d);
+      }
+    }
+
+    geom.setAttribute("position", new THREE.Float32BufferAttribute(vertices, 3));
+    geom.setAttribute("normal", new THREE.Float32BufferAttribute(normals, 3));
+    geom.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
+    geom.setIndex(indices);
+    geom.computeVertexNormals();
+
+    return geom;
+  }
+
+  /**
+   * Creates a cinched, pillowed florist bow knot with realistic gathering creases.
+   */
+  private buildRibbonKnotGeometry(
+    width = 5.6,
+    height = 7.6,
+    depth = 4.8,
+    nx = 14,
+    ny = 16,
+  ): THREE.BufferGeometry {
+    const geom = new THREE.BufferGeometry();
+    const vertices: number[] = [];
+    const normals: number[] = [];
+    const uvs: number[] = [];
+    const indices: number[] = [];
+
+    for (let i = 0; i <= ny; i++) {
+      const v = i / ny;
+      const yRel = (v - 0.5) * height;
+      const vFrac = Math.abs(v - 0.5) * 2;
+
+      const curWidth = (width * 0.72) + (width * 0.28) * Math.pow(vFrac, 1.8);
+      const folds = Math.sin(yRel * 2.2) * 0.45;
+
+      for (let j = 0; j <= nx; j++) {
+        const u = j / nx;
+        const uNorm = (u - 0.5) * 2;
+        const x = uNorm * (curWidth / 2);
+
+        const bulge = Math.cos(uNorm * Math.PI * 0.5) * depth * (1 - 0.25 * vFrac);
+        const z = Math.max(0, bulge + folds);
+
+        vertices.push(x, yRel, z);
+        normals.push(0, 0, 1);
+        uvs.push(u, v);
+      }
+    }
+
+    const rowSize = nx + 1;
+    for (let i = 0; i < ny; i++) {
+      for (let j = 0; j < nx; j++) {
+        const a = i * rowSize + j;
+        const b = (i + 1) * rowSize + j;
+        const c = (i + 1) * rowSize + (j + 1);
+        const d = i * rowSize + (j + 1);
+
+        indices.push(a, b, d);
+        indices.push(b, c, d);
+      }
+    }
+
+    geom.setAttribute("position", new THREE.Float32BufferAttribute(vertices, 3));
+    geom.setAttribute("normal", new THREE.Float32BufferAttribute(normals, 3));
+    geom.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
+    geom.setIndex(indices);
+    geom.computeVertexNormals();
+
+    return geom;
   }
 
   /**
@@ -1427,6 +1789,10 @@ export class SharedBouquetComposer {
   public dispose(): void {
     this.clearScene();
     this.isBuilt = false;
+    this.activeComposition = null;
+    this.forcedCompositionConfig = null;
+    this.forcedCompositionId = null;
+    this.clearTransientState();
   }
 }
 

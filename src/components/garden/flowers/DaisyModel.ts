@@ -442,10 +442,15 @@ export class DaisyModel implements FlowerModel {
         0.015 *
         organicHarmonicSway(t, profile.baseFrequency * 0.85, profile.phaseOffset);
 
+      // Soft top-left key light in camera space (Lx = -0.45, Ly = 0.85, Lz = 0.25)
+      const keyLx = -0.45;
+      const keyLy = 0.85;
+      const keyLz = 0.25;
+
       const headScale = (0.35 + 0.65 * rev) * (0.55 + 0.45 * e) * this.bloomScale;
       const discR = 30 * this.S * headScale;
 
-      // 4A. Golden Central Disc (Phyllotaxis Florets)
+      // 4A. Golden Central Disc (Phyllotaxis Florets with 3D Dome Illumination)
       for (let i = 0; i < this.discFlorets.length; i++) {
         const fl = this.discFlorets[i];
         const r = fl.rNorm * discR;
@@ -459,15 +464,44 @@ export class DaisyModel implements FlowerModel {
         const sy = y3d * ct - zp * st;
         const sz = y3d * st + zp * ct;
 
-        // Rich golden amber gradient from center to rim
-        const isCenter = fl.colorBias < 0.45;
-        const flR = isCenter ? 245 : 255;
-        const flG = isCenter ? lerp(135, 175, fl.colorBias) : lerp(195, 225, fl.colorBias);
-        const flB = isCenter ? 20 : lerp(35, 75, fl.colorBias);
+        // Directional dome lighting: floret normal tilts radially outward from dome apex
+        const ptDist = Math.max(1.0, Math.hypot(xp, sy, sz));
+        const dotL = (xp * keyLx + sy * keyLy + sz * keyLz) / ptDist;
+        const domeLight = 0.90 + 0.20 * Math.min(1.0, Math.max(-0.35, dotL));
+
+        // Rich golden amber gradient from center core to outer crown
+        let flR = 255;
+        let flG = 185;
+        let flB = 35;
+        if (fl.rNorm < 0.40) {
+          // Warm golden-amber center core
+          flR = 255;
+          flG = lerp(145, 175, fl.rNorm / 0.40);
+          flB = lerp(20, 32, fl.rNorm / 0.40);
+        } else if (fl.rNorm < 0.78) {
+          // Luminous sunlit honey-gold mid ring
+          const midFrac = (fl.rNorm - 0.40) / 0.38;
+          flR = 255;
+          flG = lerp(175, 205, midFrac);
+          flB = lerp(32, 55, midFrac);
+        } else {
+          // Radiant sunlit outer crown where disc meets white petals
+          const rimFrac = (fl.rNorm - 0.78) / 0.22;
+          flR = 255;
+          flG = lerp(205, 228, rimFrac);
+          flB = lerp(55, 82, rimFrac);
+        }
 
         const screenX = hx + xp + swayT * sy;
         const screenY = hy - sy;
-        addPoint(screenX, screenY, sz, flR, flG, flB);
+        addPoint(
+          screenX,
+          screenY,
+          sz,
+          Math.min(255, flR * domeLight),
+          Math.min(255, flG * domeLight),
+          Math.min(255, flB * domeLight)
+        );
       }
 
       // 4B. Radiating Pure White Ray Petals (24 petals)
@@ -525,14 +559,29 @@ export class DaisyModel implements FlowerModel {
             const sy = y3d * ct - zp * st;
             const sz = y3d * st + zp * ct;
 
-            // Depth and lighting
-            const shade = 0.75 + 0.25 * Math.min(1, Math.max(0, (sz / petalL) * 0.6 + 0.5));
+            // Directional key lighting on ray petals
+            const ptDist = Math.max(1.0, Math.hypot(xp, sy, sz));
+            const dotL = (xp * keyLx + sy * keyLy + sz * keyLz) / ptDist;
+            const dirLight = 0.84 + 0.24 * Math.min(1.0, Math.max(-0.4, dotL));
 
-            // Color: warm buttery ivory at base, luminous pure silk white at body/tip
+            // Depth and lighting
+            const depthShade = 0.75 + 0.25 * Math.min(1, Math.max(0, (sz / petalL) * 0.6 + 0.5));
+            const shade = dirLight * depthShade;
+
+            // Warm buttery-gold translucency where ray petal attaches to golden disc (u < 0.22)
             const baseBlend = Math.max(0, 1.0 - u * 3.5);
-            const rCol = lerp(255, 250, baseBlend) * shade;
-            const gCol = lerp(255, 242, baseBlend) * shade;
-            const bCol = lerp(255, 205, baseBlend) * shade;
+            // Longitudinal midrib fluting highlight
+            const midribGlint = (1.0 - v * v) * 0.14 * u * Math.max(0, dotL + 0.3);
+
+            let rCol = lerp(255, 250, baseBlend) * shade;
+            let gCol = lerp(255, 242, baseBlend) * shade;
+            let bCol = lerp(255, 205, baseBlend) * shade;
+
+            // Add subtle warm silk sheen along the fluted petal spine
+            const sheen = midribGlint * 45.0;
+            rCol = Math.min(255, rCol + sheen);
+            gCol = Math.min(255, gCol + sheen);
+            bCol = Math.min(255, bCol + sheen * 0.90);
 
             const screenX = hx + xp + swayT * sy;
             const screenY = hy - sy;

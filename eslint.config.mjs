@@ -15,6 +15,19 @@ const eslintConfig = defineConfig([
     "scratch/**",
     "public/mediapipe/**",
   ]),
+  // Narrowly scoped override for legacy Phase 3 Three.js test files that inspect internal particle buffers
+  {
+    files: [
+      "tests/ambientDustRefinement.test.ts",
+      "tests/desktopCompositionAndStemEmergence.test.ts",
+      "tests/foliageColorCalibration.test.ts",
+      "tests/sacredGeometryDisabled.test.ts",
+      "tests/srgbLookupTable.test.ts",
+    ],
+    rules: {
+      "@typescript-eslint/no-explicit-any": "off",
+    },
+  },
 ]);
 
 export default eslintConfig;

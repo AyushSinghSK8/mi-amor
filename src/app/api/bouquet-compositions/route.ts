@@ -3,6 +3,9 @@ import fs from "fs/promises";
 import fsSync from "fs";
 import path from "path";
 import defaultCatalogJson from "@/data/bouquetCompositions.json";
+import { verifyAdminSession, isPasscodeConfigured } from "@/lib/auth/adminAuth";
+import { validateBouquetCatalog } from "@/lib/bouquet/bouquetCatalogManager";
+import { atomicSaveCatalogFile } from "@/lib/bouquet/atomicCatalogPersistence";
 
 function resolveDataFilePath(): string {
   const candidates = [
@@ -72,11 +75,31 @@ export async function GET() {
 
 export async function POST(request: Request) {
   try {
+    const isAdmin = verifyAdminSession(request);
+    const hasConfiguredPasscode = isPasscodeConfigured();
+
+    // Require admin session in production or whenever an admin passcode is configured
+    if (process.env.NODE_ENV === "production" || hasConfiguredPasscode) {
+      if (!isAdmin) {
+        return NextResponse.json(
+          { success: false, error: "Unauthorized: Admin privileges required to update official catalogue." },
+          { status: 401 }
+        );
+      }
+    }
+
     const body = await request.json();
 
-    if (!body || typeof body !== "object" || !body.compositions) {
+    // Enforce server-side schema and collision validation before disk write or backup creation
+    const validation = validateBouquetCatalog(body);
+    if (!validation.isValid) {
       return NextResponse.json(
-        { success: false, error: "Invalid payload: missing compositions object" },
+        {
+          success: false,
+          error: `Validation failed: ${validation.errors.join("; ")}`,
+          errors: validation.errors,
+          warnings: validation.warnings,
+        },
         { status: 400 }
       );
     }
@@ -91,22 +114,25 @@ export async function POST(request: Request) {
     if (process.env.NODE_ENV !== "production") {
       try {
         const filePath = resolveDataFilePath();
-        await fs.writeFile(filePath, JSON.stringify(payload, null, 2), "utf-8");
+        const saveResult = await atomicSaveCatalogFile(filePath, payload);
+
         return NextResponse.json({
           success: true,
           savedToDisk: true,
+          backupCreated: Boolean(saveResult.backupPath),
           lastModified: payload.lastModified,
-          message: "Arrangements saved successfully to local project file.",
+          message:
+            "Arrangements saved successfully to local project file (src/data/bouquetCompositions.json). On-disk backup updated.",
         });
       } catch (writeError) {
         return NextResponse.json(
           {
-            success: true,
+            success: false,
             savedToDisk: false,
             lastModified: payload.lastModified,
-            message: `Could not write to disk: ${writeError instanceof Error ? writeError.message : "Unknown error"}. Persistence active via browser storage.`,
+            error: `Failed to write catalogue to disk: ${writeError instanceof Error ? writeError.message : "Unknown error"}`,
           },
-          { status: 200 }
+          { status: 500 }
         );
       }
     }

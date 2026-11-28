@@ -516,6 +516,11 @@ export class RoseModel implements FlowerModel {
         0.022 *
         organicHarmonicSway(t, profile.baseFrequency * 0.85, profile.phaseOffset);
 
+      // Soft top-left key light in camera space (Lx = -0.45, Ly = 0.85, Lz = 0.25)
+      const keyLx = -0.45;
+      const keyLy = 0.85;
+      const keyLz = 0.25;
+
       for (const p of this.petals) {
         // Layer-specific bloom timing: outer petals peel back first, inner whorls expand
         const layerLag = p.layer * 0.12;
@@ -566,23 +571,37 @@ export class RoseModel implements FlowerModel {
             const sy = yLocal * ct - zp * st;
             const sz = yLocal * st + zp * ct;
 
+            // Directional key lighting: aligns with top-left key light
+            const ptDist = Math.max(1.0, Math.hypot(xp, sy, sz));
+            const dotL = (xp * keyLx + sy * keyLy + sz * keyLz) / ptDist;
+            const dirLight = 0.85 + 0.25 * Math.min(1.0, Math.max(-0.4, dotL));
+
             // Shading: depth lighting
-            const shade = 0.6 + 0.4 * Math.min(1, Math.max(0, (sz / currentL) * 0.7 + 0.5));
+            const depthShade = 0.62 + 0.38 * Math.min(1, Math.max(0, (sz / currentL) * 0.7 + 0.5));
+            const shade = dirLight * depthShade;
 
             // Velvety color gradient:
-            // Base/crevice: deep ruby wine
+            // Base/crevice: deep ruby wine with warm inner core (layers 0 & 1 glow rather than blackening)
             // Body: rich radiant rose crimson
-            // Rolled lip/rim: soft romantic blush pink
+            // Rolled lip/rim: soft romantic blush pink satin highlight
             const lipFactor = Math.pow(Math.max(0, u - 0.6), 1.5);
             const depthFactor = Math.max(0, 1.0 - u * 1.8);
 
-            const rBase = lerp(225, 150, depthFactor);
-            const gBase = lerp(35, 15, depthFactor);
-            const bBase = lerp(85, 45, depthFactor);
+            // Layer-conscious core warmth: innermost petals (layers 0 & 1) retain warm garnet-crimson
+            const coreWarmth = (1.0 - p.layer / 3.0) * 0.30;
+            const rBase = lerp(228, 178 + coreWarmth * 25, depthFactor);
+            const gBase = lerp(38, 22 + coreWarmth * 15, depthFactor);
+            const bBase = lerp(82, 48 + coreWarmth * 20, depthFactor);
 
-            const rCol = lerp(rBase, 255, lipFactor * 0.7) * shade;
-            const gCol = lerp(gBase, 140, lipFactor * 0.75) * shade;
-            const bCol = lerp(bBase, 175, lipFactor * 0.8) * shade;
+            // Rolled reflex margin sheen along curved lip
+            const rimSheen =
+              u > 0.60
+                ? Math.pow((u - 0.60) / 0.40, 1.6) * (1.0 - 0.35 * v * v) * layerE * Math.max(0, dotL + 0.3)
+                : 0;
+
+            const rCol = Math.min(255, lerp(rBase, 255, lipFactor * 0.7) * shade + rimSheen * 28.0);
+            const gCol = Math.min(255, lerp(gBase, 140, lipFactor * 0.75) * shade + rimSheen * 22.0);
+            const bCol = Math.min(255, lerp(bBase, 175, lipFactor * 0.8) * shade + rimSheen * 25.0);
 
             const screenX = hx + xp + swayT * sy;
             const screenY = hy - sy;

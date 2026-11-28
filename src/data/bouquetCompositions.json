@@ -1,6 +1,6 @@
 {
   "version": "1.0.0",
-  "lastModified": "2026-11-22T13:48:30.188Z",
+  "lastModified": "2026-11-28T18:15:58.146Z",
   "compositions": {
     "lily_lily": {
       "id": "lily_lily",
@@ -760,9 +760,9 @@
             "z": -59.06
           },
           "rotation": {
-            "x": 0.354,
-            "y": -0.612,
-            "z": 0.417
+            "x": 0.304,
+            "y": -0.537,
+            "z": 0.292
           },
           "relativeScale": 1.04,
           "stemBase": {
@@ -782,17 +782,17 @@
             "z": -18
           },
           "rotation": {
-            "x": -0.24,
-            "y": -0.08,
-            "z": 0.06
+            "x": 0.392,
+            "y": 1.288,
+            "z": -0.446
           },
-          "relativeScale": 1.02,
+          "relativeScale": 1.13,
           "stemBase": {
             "x": -0.6,
             "y": 10,
             "z": -1.5
           },
-          "stemLengthFactor": 1.22
+          "stemLengthFactor": 1.26
         },
         {
           "index": 2,
@@ -804,17 +804,17 @@
             "z": 6
           },
           "rotation": {
-            "x": -0.16,
-            "y": 0.36,
-            "z": -0.3
+            "x": 0.223,
+            "y": -0.174,
+            "z": 0.029
           },
-          "relativeScale": 0.98,
+          "relativeScale": 1.1,
           "stemBase": {
             "x": 2.2,
             "y": 8,
             "z": 0.2
           },
-          "stemLengthFactor": 0.96
+          "stemLengthFactor": 1.16
         },
         {
           "index": 3,
@@ -826,39 +826,39 @@
             "z": -51.32
           },
           "rotation": {
-            "x": 0.39,
-            "y": -0.132,
-            "z": -0.032
+            "x": 0.731,
+            "y": 0.193,
+            "z": -0.024
           },
-          "relativeScale": 0.98,
+          "relativeScale": 1,
           "stemBase": {
             "x": -2.2,
             "y": 8,
             "z": 0.2
           },
-          "stemLengthFactor": 1.49
+          "stemLengthFactor": 1.37
         },
         {
           "index": 4,
           "role": "accent",
           "species": "daisy",
           "position": {
-            "x": 24,
-            "y": 98,
-            "z": 40
+            "x": 121.15,
+            "y": 145.46,
+            "z": -37.07
           },
           "rotation": {
-            "x": 0.16,
-            "y": 0.1,
-            "z": -0.06
+            "x": 1.73,
+            "y": 1.008,
+            "z": -1.468
           },
-          "relativeScale": 1,
+          "relativeScale": 1.03,
           "stemBase": {
             "x": 1.2,
             "y": 4,
             "z": 1.8
           },
-          "stemLengthFactor": 0.68
+          "stemLengthFactor": 1.3
         },
         {
           "index": 5,
@@ -870,17 +870,17 @@
             "z": -42
           },
           "rotation": {
-            "x": -0.24,
-            "y": 0.12,
-            "z": -0.08
+            "x": 0.998,
+            "y": 0.084,
+            "z": -0.547
           },
-          "relativeScale": 0.98,
+          "relativeScale": 0.9,
           "stemBase": {
             "x": 0.6,
             "y": 10,
             "z": -1.5
           },
-          "stemLengthFactor": 1.06
+          "stemLengthFactor": 1.17
         }
       ]
     },
@@ -902,14 +902,14 @@
           "role": "focal",
           "species": "rose",
           "position": {
-            "x": -18,
-            "y": 126,
-            "z": 28
+            "x": -62.39,
+            "y": 129.93,
+            "z": -77
           },
           "rotation": {
-            "x": -0.18,
-            "y": 0,
-            "z": 0
+            "x": 0.566,
+            "y": -0.759,
+            "z": 0.461
           },
           "relativeScale": 1.04,
           "stemBase": {
@@ -917,21 +917,21 @@
             "y": 6,
             "z": 1.8
           },
-          "stemLengthFactor": 0.84
+          "stemLengthFactor": 1.138
         },
         {
           "index": 1,
           "role": "crown",
           "species": "rose",
           "position": {
-            "x": -12,
-            "y": 194,
-            "z": -18
+            "x": 0,
+            "y": 0,
+            "z": 0
           },
           "rotation": {
-            "x": -0.24,
-            "y": -0.08,
-            "z": 0.06
+            "x": 0.52,
+            "y": 0.093,
+            "z": -0.151
           },
           "relativeScale": 1.02,
           "stemBase": {
@@ -939,95 +939,95 @@
             "y": 10,
             "z": -1.5
           },
-          "stemLengthFactor": 1.24
+          "stemLengthFactor": 1.18
         },
         {
           "index": 2,
           "role": "mid_right",
           "species": "rose",
           "position": {
-            "x": 50,
-            "y": 142,
-            "z": 6
+            "x": 80.52,
+            "y": 112.04,
+            "z": -14.46
           },
           "rotation": {
-            "x": -0.16,
-            "y": 0.36,
-            "z": -0.3
+            "x": 0.793,
+            "y": 0.926,
+            "z": -0.762
           },
-          "relativeScale": 0.98,
+          "relativeScale": 1.01,
           "stemBase": {
             "x": 2.2,
             "y": 8,
             "z": 0.2
           },
-          "stemLengthFactor": 0.96
+          "stemLengthFactor": 1.26
         },
         {
           "index": 3,
           "role": "mid_left",
           "species": "tulip",
           "position": {
-            "x": -52,
-            "y": 148,
-            "z": -6
+            "x": 2.28,
+            "y": 13.98,
+            "z": 78.64
           },
           "rotation": {
-            "x": -0.14,
-            "y": -0.32,
-            "z": 0.26
+            "x": -0.041,
+            "y": -0.002,
+            "z": -0.084
           },
-          "relativeScale": 0.98,
+          "relativeScale": 1.14,
           "stemBase": {
             "x": -2.2,
             "y": 8,
             "z": 0.2
           },
-          "stemLengthFactor": 1
+          "stemLengthFactor": 1.14
         },
         {
           "index": 4,
           "role": "accent",
           "species": "tulip",
           "position": {
-            "x": 24,
-            "y": 98,
-            "z": 40
+            "x": 32.64,
+            "y": 175.79,
+            "z": 21.53
           },
           "rotation": {
-            "x": 0.12,
-            "y": 0.08,
-            "z": -0.05
+            "x": -0.009,
+            "y": -0.428,
+            "z": 0.252
           },
-          "relativeScale": 1,
+          "relativeScale": 1.13,
           "stemBase": {
             "x": 1.2,
             "y": 4,
             "z": 1.8
           },
-          "stemLengthFactor": 0.68
+          "stemLengthFactor": 1.2
         },
         {
           "index": 5,
           "role": "rear_depth",
           "species": "tulip",
           "position": {
-            "x": 26,
+            "x": 69.54,
             "y": 166,
-            "z": -44
+            "z": 5.25
           },
           "rotation": {
-            "x": -0.26,
-            "y": 0.1,
-            "z": -0.06
+            "x": 0.684,
+            "y": 1.143,
+            "z": -0.816
           },
-          "relativeScale": 0.98,
+          "relativeScale": 1.15,
           "stemBase": {
             "x": 0.6,
             "y": 10,
             "z": -1.5
           },
-          "stemLengthFactor": 1.06
+          "stemLengthFactor": 1.15
         }
       ]
     },
@@ -1054,17 +1054,17 @@
             "z": 28
           },
           "rotation": {
-            "x": -0.2,
-            "y": 0,
-            "z": 0
+            "x": 0.073,
+            "y": 0.09,
+            "z": 0.631
           },
-          "relativeScale": 1.02,
+          "relativeScale": 1.25,
           "stemBase": {
             "x": -0.8,
             "y": 6,
             "z": 1.8
           },
-          "stemLengthFactor": 0.84
+          "stemLengthFactor": 1.26
         },
         {
           "index": 1,
@@ -1076,11 +1076,11 @@
             "z": -16
           },
           "rotation": {
-            "x": -0.26,
-            "y": -0.06,
-            "z": 0.04
+            "x": 0.1,
+            "y": 0.324,
+            "z": -0.043
           },
-          "relativeScale": 1.02,
+          "relativeScale": 1.15,
           "stemBase": {
             "x": -0.6,
             "y": 10,
@@ -1098,17 +1098,17 @@
             "z": 6
           },
           "rotation": {
-            "x": -0.16,
-            "y": 0.32,
-            "z": -0.28
+            "x": 0.303,
+            "y": 0.146,
+            "z": -0.653
           },
-          "relativeScale": 0.98,
+          "relativeScale": 1.12,
           "stemBase": {
             "x": 2.2,
             "y": 8,
             "z": 0.2
           },
-          "stemLengthFactor": 0.96
+          "stemLengthFactor": 1.15
         },
         {
           "index": 3,
@@ -1120,9 +1120,9 @@
             "z": -6
           },
           "rotation": {
-            "x": -0.16,
-            "y": -0.32,
-            "z": 0.28
+            "x": 0.798,
+            "y": 0.404,
+            "z": -0.327
           },
           "relativeScale": 0.98,
           "stemBase": {
@@ -1142,9 +1142,9 @@
             "z": 38
           },
           "rotation": {
-            "x": 0.18,
-            "y": 0.12,
-            "z": -0.06
+            "x": 1.061,
+            "y": -0.019,
+            "z": 0.312
           },
           "relativeScale": 1,
           "stemBase": {
@@ -1152,7 +1152,7 @@
             "y": 4,
             "z": 1.8
           },
-          "stemLengthFactor": 0.68
+          "stemLengthFactor": 0.8
         },
         {
           "index": 5,
@@ -1164,17 +1164,17 @@
             "z": -42
           },
           "rotation": {
-            "x": -0.24,
-            "y": 0.12,
-            "z": -0.08
+            "x": 0.827,
+            "y": -0.18,
+            "z": 0.639
           },
-          "relativeScale": 0.98,
+          "relativeScale": 1.01,
           "stemBase": {
             "x": 0.6,
             "y": 10,
             "z": -1.5
           },
-          "stemLengthFactor": 1.06
+          "stemLengthFactor": 1.12
         }
       ]
     },
@@ -1201,17 +1201,17 @@
             "z": 28
           },
           "rotation": {
-            "x": -0.2,
-            "y": 0,
-            "z": 0
+            "x": 0.716,
+            "y": 0.16,
+            "z": -0.19
           },
-          "relativeScale": 1.02,
+          "relativeScale": 1.04,
           "stemBase": {
             "x": -0.8,
             "y": 6,
             "z": 1.8
           },
-          "stemLengthFactor": 0.84
+          "stemLengthFactor": 1.21
         },
         {
           "index": 1,
@@ -1223,17 +1223,17 @@
             "z": -16
           },
           "rotation": {
-            "x": -0.26,
-            "y": -0.06,
-            "z": 0.04
+            "x": 1.257,
+            "y": -0.815,
+            "z": 1.042
           },
-          "relativeScale": 1.02,
+          "relativeScale": 1,
           "stemBase": {
             "x": -0.6,
             "y": 10,
             "z": -1.5
           },
-          "stemLengthFactor": 1.22
+          "stemLengthFactor": 1.14
         },
         {
           "index": 2,
@@ -1245,17 +1245,17 @@
             "z": 6
           },
           "rotation": {
-            "x": -0.16,
-            "y": 0.32,
-            "z": -0.28
+            "x": 1.197,
+            "y": 0.68,
+            "z": -1.242
           },
-          "relativeScale": 0.98,
+          "relativeScale": 1.01,
           "stemBase": {
             "x": 2.2,
             "y": 8,
             "z": 0.2
           },
-          "stemLengthFactor": 0.96
+          "stemLengthFactor": 1.19
         },
         {
           "index": 3,
@@ -1267,17 +1267,17 @@
             "z": -6
           },
           "rotation": {
-            "x": -0.14,
-            "y": -0.3,
-            "z": 0.24
+            "x": 0.663,
+            "y": -1.136,
+            "z": 0.596
           },
-          "relativeScale": 0.98,
+          "relativeScale": 1.09,
           "stemBase": {
             "x": -2.2,
             "y": 8,
             "z": 0.2
           },
-          "stemLengthFactor": 1
+          "stemLengthFactor": 1.14
         },
         {
           "index": 4,
@@ -1289,17 +1289,17 @@
             "z": 38
           },
           "rotation": {
-            "x": 0.12,
-            "y": 0.08,
-            "z": -0.05
+            "x": -0.083,
+            "y": -0.097,
+            "z": -0.084
           },
-          "relativeScale": 1,
+          "relativeScale": 1.14,
           "stemBase": {
             "x": 1.2,
             "y": 4,
             "z": 1.8
           },
-          "stemLengthFactor": 0.68
+          "stemLengthFactor": 1.12
         },
         {
           "index": 5,
@@ -1311,17 +1311,17 @@
             "z": -44
           },
           "rotation": {
-            "x": -0.26,
-            "y": 0.1,
-            "z": -0.06
+            "x": 1.182,
+            "y": 1.072,
+            "z": -1.128
           },
-          "relativeScale": 0.98,
+          "relativeScale": 1.1,
           "stemBase": {
             "x": 0.6,
             "y": 10,
             "z": -1.5
           },
-          "stemLengthFactor": 1.06
+          "stemLengthFactor": 1.13
         }
       ]
     },
@@ -1343,36 +1343,36 @@
           "role": "focal",
           "species": "tulip",
           "position": {
-            "x": -18,
-            "y": 126,
-            "z": 28
+            "x": -40.91,
+            "y": 134.24,
+            "z": -39.43
           },
           "rotation": {
-            "x": -0.18,
-            "y": 0,
-            "z": 0
+            "x": 0.398,
+            "y": -0.102,
+            "z": 0.357
           },
-          "relativeScale": 1.04,
+          "relativeScale": 1.07,
           "stemBase": {
             "x": -0.8,
             "y": 6,
             "z": 1.8
           },
-          "stemLengthFactor": 0.84
+          "stemLengthFactor": 1.04
         },
         {
           "index": 1,
           "role": "crown",
           "species": "tulip",
           "position": {
-            "x": -12,
-            "y": 196,
-            "z": -18
+            "x": 26.88,
+            "y": 149.92,
+            "z": -69.55
           },
           "rotation": {
-            "x": -0.24,
-            "y": -0.08,
-            "z": 0.06
+            "x": 0.505,
+            "y": 0.357,
+            "z": -0.007
           },
           "relativeScale": 1.02,
           "stemBase": {
@@ -1380,7 +1380,7 @@
             "y": 10,
             "z": -1.5
           },
-          "stemLengthFactor": 1.24
+          "stemLengthFactor": 1.129
         },
         {
           "index": 2,
@@ -1392,39 +1392,39 @@
             "z": 6
           },
           "rotation": {
-            "x": -0.14,
-            "y": 0.32,
-            "z": -0.26
+            "x": 0.754,
+            "y": 0.922,
+            "z": -0.495
           },
-          "relativeScale": 0.98,
+          "relativeScale": 1.08,
           "stemBase": {
             "x": 2.2,
             "y": 8,
             "z": 0.2
           },
-          "stemLengthFactor": 0.96
+          "stemLengthFactor": 1.04
         },
         {
           "index": 3,
           "role": "mid_left",
           "species": "tulip",
           "position": {
-            "x": -50,
-            "y": 148,
-            "z": -6
+            "x": -55.23,
+            "y": 192.08,
+            "z": -9.77
           },
           "rotation": {
-            "x": -0.14,
-            "y": -0.32,
-            "z": 0.26
+            "x": 1.342,
+            "y": -1.238,
+            "z": 1.199
           },
-          "relativeScale": 0.98,
+          "relativeScale": 1.08,
           "stemBase": {
             "x": -2.2,
             "y": 8,
             "z": 0.2
           },
-          "stemLengthFactor": 1
+          "stemLengthFactor": 1.17
         },
         {
           "index": 4,
@@ -1436,42 +1436,41 @@
             "z": 38
           },
           "rotation": {
-            "x": 0.12,
-            "y": 0.06,
-            "z": -0.04
+            "x": -0.019,
+            "y": 0.04,
+            "z": -0.025
           },
-          "relativeScale": 1,
+          "relativeScale": 1.17,
           "stemBase": {
             "x": 1.2,
             "y": 4,
             "z": 1.8
           },
-          "stemLengthFactor": 0.68
+          "stemLengthFactor": 1.17
         },
         {
           "index": 5,
           "role": "rear_depth",
           "species": "tulip",
           "position": {
-            "x": 26,
-            "y": 168,
-            "z": -44
+            "x": 91.07,
+            "y": 150.56,
+            "z": -82.22
           },
           "rotation": {
-            "x": -0.24,
-            "y": 0.1,
-            "z": -0.06
+            "x": 0.765,
+            "y": 1.124,
+            "z": -0.796
           },
-          "relativeScale": 0.98,
+          "relativeScale": 1.09,
           "stemBase": {
             "x": 0.6,
             "y": 10,
             "z": -1.5
           },
-          "stemLengthFactor": 1.06
+          "stemLengthFactor": 1.16
         }
       ]
     }
-  },
-  "activeLiveKit": null
+  }
 }

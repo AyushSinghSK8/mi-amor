@@ -5,7 +5,6 @@ import * as THREE from "three";
 import { FlowerType, FlowerModel } from "./flowers/types";
 import { createFlowerModel } from "./flowers/FlowerFactory";
 import { CurlPollenSystem } from "./visuals/CurlPollenSystem";
-import { TouchRippleController } from "./visuals/TouchRippleController";
 import { AtmosphericBackdrop } from "./visuals/AtmosphericBackdrop";
 import {
   isVisualEnhancementsEnabled,
@@ -75,7 +74,6 @@ export default function FlowerGarden({
     canvas.style.width = "100%";
     canvas.style.height = "100%";
     canvas.style.display = "block";
-    canvas.style.touchAction = "none";
     container.appendChild(canvas);
 
     // ── Scene ─────────────────────────────────────────────────────
@@ -103,7 +101,6 @@ export default function FlowerGarden({
     // ── TouchDesigner-Inspired Atmospheric Backdrop & Curl Pollen System ──
     let backdrop: AtmosphericBackdrop | null = null;
     let pollenSystem: CurlPollenSystem | null = null;
-    let rippleController: TouchRippleController | null = null;
 
     if (isVisualEnhancementsEnabled()) {
       try {
@@ -121,7 +118,7 @@ export default function FlowerGarden({
           backdrop.setFlowerIllumination(0, COMP_CENTER_Y, 300, 340, glowCol);
           scene.add(backdrop.mesh);
 
-          // Layers 1 & 3: TouchDesigner Curl Pollen System
+          // Layers 1 & 3: TouchDesigner Curl Pollen System (ambient drift only; no pointer/touch reaction)
           const profileDprClamp = QUALITY_PROFILES[initialTier].dprClamp;
           pollenSystem = new CurlPollenSystem({
             sceneMode: "garden",
@@ -133,18 +130,6 @@ export default function FlowerGarden({
             },
           });
           scene.add(pollenSystem.group);
-
-          rippleController = new TouchRippleController();
-          rippleController.attach(renderer.domElement, camera, {
-            addRipple: (wx, wy, intensity) => {
-              pollenSystem?.addRipple(wx, wy, intensity);
-              backdrop?.addRipple(wx, wy, intensity);
-            },
-            setPointerDisturbance: (wx, wy, intensity, vx = 0, vy = 0) => {
-              pollenSystem?.setPointerDisturbance(wx, wy, intensity, vx, vy);
-              backdrop?.setPointerDisturbance(wx, wy, intensity);
-            },
-          });
         }
       } catch (err) {
         console.warn("FlowerGarden: Visual enhancements initialization fallback:", err);
@@ -247,7 +232,6 @@ export default function FlowerGarden({
     const startTime = performance.now() - initTime * 1000;
     const headPosScratch = { x: 0, y: -29.6, z: 0 };
     let frameId: number;
-    let lastTime = performance.now();
 
     const syncBackdropHeadCenter = () => {
       if (!backdrop) return;
@@ -264,8 +248,6 @@ export default function FlowerGarden({
       frameId = requestAnimationFrame(animate);
 
       const now = performance.now();
-      const dt = Math.min((now - lastTime) / 1000.0, 0.1);
-      lastTime = now;
 
       // Compute elapsed time in seconds
       let t: number;
@@ -290,9 +272,6 @@ export default function FlowerGarden({
       if (pollenSystem) {
         pollenSystem.setBloomProgress(smoothBloom);
         pollenSystem.update(now);
-      }
-      if (rippleController) {
-        rippleController.update(dt);
       }
 
       // Notify parent when bloom lifecycle completes (T_B1 = 15.0s)
@@ -340,10 +319,6 @@ export default function FlowerGarden({
     cleanupRef.current = () => {
       cancelAnimationFrame(frameId);
       window.removeEventListener("resize", updateCameraAspect);
-      if (rippleController) {
-        rippleController.detach();
-        rippleController.dispose();
-      }
       if (pollenSystem) {
         scene.remove(pollenSystem.group);
         pollenSystem.dispose();

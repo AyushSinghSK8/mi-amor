@@ -11,6 +11,11 @@ import {
   ConnectionState,
 } from "livekit-client";
 import { ParticipantInfo, CallConnectionStatus } from "@/components/call/types";
+import {
+  initializeRoomLocalMediaWithIntents,
+  isLocalCameraPublicationEnabled,
+  isLocalMicrophonePublicationEnabled,
+} from "@/lib/call/localMediaInitSync";
 
 export const DEFAULT_REMOTE_PARTICIPANT_ID = "remote-partner";
 
@@ -210,6 +215,14 @@ export function useLiveKitRoom({
   const lastRealRemoteIdRef = useRef<string | null>(null);
   const isConnectingRef = useRef<boolean>(false);
   const audioElementRef = useRef<HTMLAudioElement | null>(null);
+  const intendedAudioMutedRef = useRef<boolean>(false);
+  const intendedVideoOffRef = useRef<boolean>(false);
+  const isMediaInitializingRef = useRef<boolean>(false);
+  const pendingAudioOpsRef = useRef<number>(0);
+  const pendingVideoOpsRef = useRef<number>(0);
+  const audioOpChainRef = useRef<Promise<void>>(Promise.resolve());
+  const videoOpChainRef = useRef<Promise<void>>(Promise.resolve());
+  const connectSessionRef = useRef<number>(0);
 
   const syncRemoteVideoAttachment = useCallback(
     (track: RemoteTrack | undefined, element: HTMLVideoElement | null) => {
@@ -252,11 +265,42 @@ export function useLiveKitRoom({
     syncRemoteVideoAttachment(remoteTracksRef.current.videoTrack, remoteVideoElement ?? null);
   }, [remoteVideoElement, syncRemoteVideoAttachment]);
 
-  // Compute absolute shareable invitation link
+  // Compute absolute shareable invitation link only once roomId is initialized
   const inviteLink =
-    typeof window !== "undefined"
+    typeof window !== "undefined" && roomId
       ? `${window.location.origin}/?scene=call&room=${encodeURIComponent(roomId)}`
       : "";
+
+  // Synchronize React & localParticipant media flags from the actual LiveKit publication state
+  // (deferring to intended user state while async initialization or toggles are still settling)
+  const syncLocalParticipantMediaStatus = useCallback((room: Room) => {
+    const micPending = isMediaInitializingRef.current || pendingAudioOpsRef.current > 0;
+    const camPending = isMediaInitializingRef.current || pendingVideoOpsRef.current > 0;
+
+    const effectiveAudioEnabled = micPending
+      ? !intendedAudioMutedRef.current
+      : isLocalMicrophonePublicationEnabled(room.localParticipant);
+
+    const effectiveVideoEnabled = camPending
+      ? !intendedVideoOffRef.current
+      : isLocalCameraPublicationEnabled(room.localParticipant);
+
+    if (!micPending) {
+      intendedAudioMutedRef.current = !effectiveAudioEnabled;
+    }
+    if (!camPending) {
+      intendedVideoOffRef.current = !effectiveVideoEnabled;
+    }
+
+    setIsAudioMuted(!effectiveAudioEnabled);
+    setIsVideoOff(!effectiveVideoEnabled);
+    setLocalParticipant((prev) =>
+      withParticipantPatch(prev, {
+        hasAudio: effectiveAudioEnabled,
+        hasVideo: effectiveVideoEnabled,
+      }),
+    );
+  }, []);
 
   // Helper to construct local MediaStream from room's published tracks
   const updateLocalStreamFromRoom = useCallback((room: Room) => {
@@ -279,6 +323,7 @@ export function useLiveKitRoom({
         tracks.every((t) => currentTracks.includes(t));
 
       if (isIdentical && localStreamRef.current) {
+        syncLocalParticipantMediaStatus(room);
         return;
       }
 
@@ -293,13 +338,13 @@ export function useLiveKitRoom({
           id: room.localParticipant.identity || prev.id,
           name: room.localParticipant.name || prev.name,
           stream,
-          hasAudio: !room.localParticipant.isMicrophoneEnabled ? false : true,
-          hasVideo: !room.localParticipant.isCameraEnabled ? false : true,
           connectionStatus: "connected",
         }),
       );
     }
-  }, []);
+
+    syncLocalParticipantMediaStatus(room);
+  }, [syncLocalParticipantMediaStatus]);
 
   // Helper to construct remote video-only MediaStream from subscribed video track
   // (remote audio plays through dedicated audioElementRef to avoid duplicate playback & autoplay blocks)
@@ -355,6 +400,8 @@ export function useLiveKitRoom({
   // Connect to LiveKit Room
   const connectToRoom = useCallback(async () => {
     if (!enabled || !roomId || isConnectingRef.current) return;
+    const sessionId = ++connectSessionRef.current;
+    const isSessionCancelled = () => connectSessionRef.current !== sessionId;
     isConnectingRef.current = true;
     setError(null);
     setConnectionStatus("connecting");
@@ -364,12 +411,14 @@ export function useLiveKitRoom({
       const tokenRes = await fetch(
         `/api/livekit/token?room=${encodeURIComponent(roomId)}&name=${encodeURIComponent(participantName)}`,
       );
+      if (isSessionCancelled()) return;
 
       if (!tokenRes.ok) {
         throw new Error(`Token request failed with status ${tokenRes.status}`);
       }
 
       const tokenData = await tokenRes.json();
+      if (isSessionCancelled()) return;
 
       if (tokenData.identity) {
         setLocalParticipant((prev) => withParticipantPatch(prev, { id: tokenData.identity }));
@@ -386,10 +435,22 @@ export function useLiveKitRoom({
             video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: "user" },
             audio: true,
           });
+          if (isSessionCancelled()) {
+            fallbackStream.getTracks().forEach((t) => t.stop());
+            return;
+          }
+          fallbackStream.getAudioTracks().forEach((t) => {
+            t.enabled = !intendedAudioMutedRef.current;
+          });
+          fallbackStream.getVideoTracks().forEach((t) => {
+            t.enabled = !intendedVideoOffRef.current;
+          });
           localStreamRef.current = fallbackStream;
           setLocalParticipant((prev) =>
             withParticipantPatch(prev, {
               stream: fallbackStream,
+              hasAudio: !intendedAudioMutedRef.current,
+              hasVideo: !intendedVideoOffRef.current,
               connectionStatus: "connected",
             }),
           );
@@ -541,7 +602,7 @@ export function useLiveKitRoom({
         if (!participant.isLocal) {
           updateRemoteStream(participant as RemoteParticipant);
         } else {
-          updateLocalStreamFromRoom(room);
+          syncLocalParticipantMediaStatus(room);
         }
       });
 
@@ -549,7 +610,7 @@ export function useLiveKitRoom({
         if (!participant.isLocal) {
           updateRemoteStream(participant as RemoteParticipant);
         } else {
-          updateLocalStreamFromRoom(room);
+          syncLocalParticipantMediaStatus(room);
         }
       });
 
@@ -565,6 +626,12 @@ export function useLiveKitRoom({
       // 3. Connect to room sequentially
       console.log("[LiveKit] Connecting to WebRTC room:", tokenData.url);
       await room.connect(tokenData.url, tokenData.token);
+      if (isSessionCancelled()) {
+        if (room.state !== ConnectionState.Disconnected) {
+          room.disconnect();
+        }
+        return;
+      }
       console.log("[LiveKit] Room connected. Connection state:", room.state);
 
       const localId = room.localParticipant.identity || tokenData.identity || getOrCreateFallbackLocalId();
@@ -577,11 +644,24 @@ export function useLiveKitRoom({
         }),
       );
 
-      // 4. Publish local audio and video tracks
-      console.log("[LiveKit] Enabling camera and microphone...");
-      await room.localParticipant.enableCameraAndMicrophone();
-      console.log("[LiveKit] Camera and microphone enabled. Track publications:", room.localParticipant.videoTrackPublications.size);
+      // 4. Publish local audio and video tracks while strictly respecting pre/mid-connect mute toggles
+      console.log("[LiveKit] Enabling camera and microphone (with intent reconciliation)...");
+      isMediaInitializingRef.current = true;
+      try {
+        await initializeRoomLocalMediaWithIntents({
+          localParticipant: room.localParticipant,
+          getIntendedAudioMuted: () => intendedAudioMutedRef.current,
+          getIntendedVideoOff: () => intendedVideoOffRef.current,
+          isCancelled: isSessionCancelled,
+        });
+      } finally {
+        isMediaInitializingRef.current = false;
+      }
+      if (isSessionCancelled()) return;
+
+      console.log("[LiveKit] Camera and microphone initialized. Track publications:", room.localParticipant.videoTrackPublications.size);
       updateLocalStreamFromRoom(room);
+      syncLocalParticipantMediaStatus(room);
 
       // Check if remote participants already in room
       const existingRemote = Array.from(room.remoteParticipants.values())[0];
@@ -631,17 +711,22 @@ export function useLiveKitRoom({
         });
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Failed to connect to video call";
-      setError(msg);
-      setConnectionStatus("error");
+      if (!isSessionCancelled()) {
+        const msg = err instanceof Error ? err.message : "Failed to connect to video call";
+        setError(msg);
+        setConnectionStatus("error");
+      }
     } finally {
-      isConnectingRef.current = false;
+      if (!isSessionCancelled()) {
+        isConnectingRef.current = false;
+      }
     }
   }, [
     enabled,
     roomId,
     participantName,
     updateLocalStreamFromRoom,
+    syncLocalParticipantMediaStatus,
     updateRemoteStream,
     syncRemoteVideoAttachment,
     getOrCreateFallbackLocalId,
@@ -649,6 +734,11 @@ export function useLiveKitRoom({
 
   // Clean disconnect
   const disconnect = useCallback(() => {
+    connectSessionRef.current += 1;
+    isConnectingRef.current = false;
+    isMediaInitializingRef.current = false;
+    intendedAudioMutedRef.current = false;
+    intendedVideoOffRef.current = false;
     syncRemoteVideoAttachment(undefined, remoteVideoElementRef.current);
 
     if (remoteTracksRef.current.audioTrack && audioElementRef.current) {
@@ -688,6 +778,8 @@ export function useLiveKitRoom({
 
     remoteTracksRef.current = {};
     remoteStreamRef.current = null;
+    setIsAudioMuted(false);
+    setIsVideoOff(false);
     setConnectionStatus("idle");
     setLocalParticipant((prev) =>
       withParticipantPatch(prev, { stream: null, connectionStatus: "waiting" }),
@@ -715,45 +807,84 @@ export function useLiveKitRoom({
     };
   }, [enabled, connectToRoom, disconnect]);
 
-  // Independent audio mute toggle
+  // Independent audio mute toggle (respects loading/connecting state and serializes against LiveKit)
   const toggleAudio = useCallback(() => {
-    const nextMuted = !isAudioMuted;
+    const nextMuted = !intendedAudioMutedRef.current;
+    intendedAudioMutedRef.current = nextMuted;
     setIsAudioMuted(nextMuted);
+    setLocalParticipant((prev) => withParticipantPatch(prev, { hasAudio: !nextMuted }));
 
-    if (roomRef.current?.localParticipant) {
-      void roomRef.current.localParticipant.setMicrophoneEnabled(!nextMuted);
-    } else if (localStreamRef.current) {
-      // Fallback local stream mute
-      localStreamRef.current.getAudioTracks().forEach((t) => {
+    const activeFallbackStream = localStreamRef.current;
+    if (!roomRef.current && activeFallbackStream) {
+      activeFallbackStream.getAudioTracks().forEach((t) => {
         t.enabled = !nextMuted;
       });
+      return;
     }
 
-    setLocalParticipant((prev) => withParticipantPatch(prev, { hasAudio: !nextMuted }));
-  }, [isAudioMuted]);
+    pendingAudioOpsRef.current += 1;
+    audioOpChainRef.current = audioOpChainRef.current
+      .then(async () => {
+        const room = roomRef.current;
+        if (!room || room.state !== ConnectionState.Connected || isMediaInitializingRef.current) {
+          return;
+        }
+        const desiredEnabled = !intendedAudioMutedRef.current;
+        try {
+          await room.localParticipant.setMicrophoneEnabled(desiredEnabled);
+        } catch (err) {
+          console.warn("Microphone toggle failed:", err);
+        }
+        updateLocalStreamFromRoom(room);
+      })
+      .finally(() => {
+        pendingAudioOpsRef.current = Math.max(0, pendingAudioOpsRef.current - 1);
+        const room = roomRef.current;
+        if (room && room.state === ConnectionState.Connected && !isMediaInitializingRef.current && pendingAudioOpsRef.current === 0) {
+          syncLocalParticipantMediaStatus(room);
+        }
+      });
+  }, [updateLocalStreamFromRoom, syncLocalParticipantMediaStatus]);
 
-  // Independent camera toggle
+  // Independent camera toggle (respects loading/connecting state and serializes against LiveKit)
   const toggleVideo = useCallback(async () => {
-    const nextVideoOff = !isVideoOff;
+    const nextVideoOff = !intendedVideoOffRef.current;
+    intendedVideoOffRef.current = nextVideoOff;
     setIsVideoOff(nextVideoOff);
+    setLocalParticipant((prev) => withParticipantPatch(prev, { hasVideo: !nextVideoOff }));
 
-    try {
-      if (roomRef.current?.localParticipant) {
-        await roomRef.current.localParticipant.setCameraEnabled(!nextVideoOff);
-        updateLocalStreamFromRoom(roomRef.current);
-      } else if (localStreamRef.current) {
-        // Fallback local stream video toggle
-        localStreamRef.current.getVideoTracks().forEach((t) => {
-          t.enabled = !nextVideoOff;
-        });
-      }
-
-      setLocalParticipant((prev) => withParticipantPatch(prev, { hasVideo: !nextVideoOff }));
-    } catch (err) {
-      console.warn("Camera toggle failed:", err);
-      setIsVideoOff(!nextVideoOff);
+    if (!roomRef.current && localStreamRef.current) {
+      localStreamRef.current.getVideoTracks().forEach((t) => {
+        t.enabled = !nextVideoOff;
+      });
+      return;
     }
-  }, [isVideoOff, updateLocalStreamFromRoom]);
+
+    pendingVideoOpsRef.current += 1;
+    const op = videoOpChainRef.current
+      .then(async () => {
+        const room = roomRef.current;
+        if (!room || room.state !== ConnectionState.Connected || isMediaInitializingRef.current) {
+          return;
+        }
+        const desiredEnabled = !intendedVideoOffRef.current;
+        try {
+          await room.localParticipant.setCameraEnabled(desiredEnabled);
+        } catch (err) {
+          console.warn("Camera toggle failed:", err);
+        }
+        updateLocalStreamFromRoom(room);
+      })
+      .finally(() => {
+        pendingVideoOpsRef.current = Math.max(0, pendingVideoOpsRef.current - 1);
+        const room = roomRef.current;
+        if (room && room.state === ConnectionState.Connected && !isMediaInitializingRef.current && pendingVideoOpsRef.current === 0) {
+          syncLocalParticipantMediaStatus(room);
+        }
+      });
+    videoOpChainRef.current = op;
+    await op;
+  }, [updateLocalStreamFromRoom, syncLocalParticipantMediaStatus]);
 
   // Encapsulated DataChannel publisher (safe fallback if disconnected or local-only)
   const publishData = useCallback(

@@ -40,6 +40,11 @@ import { FlowerType } from "./types";
 import { CurlPollenSystem } from "../visuals/CurlPollenSystem";
 import { TouchRippleController } from "../visuals/TouchRippleController";
 import {
+  applySinglePointerPan,
+  applyTwoFingerPan,
+  resolveBouquetWorldPosition,
+} from "@/lib/bouquet/panCoordinateMath";
+import {
   VisualQualityTier,
   estimateInitialHardwareTier,
   isVisualEnhancementsEnabled,
@@ -701,15 +706,16 @@ export function BouquetViewer() {
       orbit.panY += (orbit.targetPanY - orbit.panY) * lerpSpeed;
 
       // Apply transformations to bouquet root
+      const worldPos = resolveBouquetWorldPosition(orbit.panX, orbit.panY, -85);
       composer.group.rotation.x = orbit.rotX;
       composer.group.rotation.y = orbit.rotY;
-      composer.group.position.x = orbit.panX;
-      composer.group.position.y = -85 - orbit.panY;
+      composer.group.position.x = worldPos.x;
+      composer.group.position.y = worldPos.y;
       composer.group.scale.setScalar(orbit.zoom);
 
       // Contact shadow tracks rotation and scale
-      contactShadow.position.x = orbit.panX;
-      contactShadow.position.y = -85 - orbit.panY;
+      contactShadow.position.x = worldPos.x;
+      contactShadow.position.y = worldPos.y;
       contactShadow.scale.setScalar(orbit.zoom);
 
       // Update ambient curl noise particles
@@ -814,8 +820,14 @@ export function BouquetViewer() {
           orbitRef.current.targetRotX = Math.max(-1.3, Math.min(1.3, orbitRef.current.targetRotX + dy * 0.008));
         } else if (orbitRef.current.dragButton === 2 || e.shiftKey) {
           // Right button / Shift-drag: Pan X/Y
-          orbitRef.current.targetPanX += dx * 0.55;
-          orbitRef.current.targetPanY -= dy * 0.55;
+          const nextPan = applySinglePointerPan(
+            { panX: orbitRef.current.targetPanX, panY: orbitRef.current.targetPanY },
+            dx,
+            dy,
+            0.55,
+          );
+          orbitRef.current.targetPanX = nextPan.panX;
+          orbitRef.current.targetPanY = nextPan.panY;
         }
       } else if (activePointers.size === 2) {
         const [p1, p2] = Array.from(activePointers.values());
@@ -827,10 +839,14 @@ export function BouquetViewer() {
           orbitRef.current.targetZoom = Math.max(0.45, Math.min(2.8, initialZoom * pinchScale));
         }
 
-        const dmx = currentMid.x - initialMidpoint.x;
-        const dmy = currentMid.y - initialMidpoint.y;
-        orbitRef.current.targetPanX = initialPan.x + dmx * 0.65;
-        orbitRef.current.targetPanY = initialPan.y - dmy * 0.65;
+        const nextPan = applyTwoFingerPan(
+          { panX: initialPan.x, panY: initialPan.y },
+          initialMidpoint,
+          currentMid,
+          0.65,
+        );
+        orbitRef.current.targetPanX = nextPan.panX;
+        orbitRef.current.targetPanY = nextPan.panY;
       }
     };
 

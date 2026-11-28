@@ -15,6 +15,8 @@ interface CallControlsProps {
   onOpenInfo?: () => void;
   onCopyInvite?: () => void;
   isInviteCopied?: boolean;
+  isInviteCopying?: boolean;
+  isInviteCopyError?: boolean;
 }
 
 export default function CallControls({
@@ -30,6 +32,8 @@ export default function CallControls({
   onOpenInfo,
   onCopyInvite,
   isInviteCopied = false,
+  isInviteCopying = false,
+  isInviteCopyError = false,
 }: CallControlsProps) {
   return (
     <div className="flex items-center justify-center gap-1.5 sm:gap-3 rounded-full border border-[rgba(253,203,110,0.22)] bg-[rgba(10,6,18,0.85)] px-2.5 sm:px-4 py-1.5 sm:py-2.5 shadow-[0_8px_32px_rgba(0,0,0,0.5)] backdrop-blur-xl max-w-[95vw] box-border shrink-0">
@@ -119,13 +123,33 @@ export default function CallControls({
       {/* ── Share / Copy Invitation Link ──────────────────────────────── */}
       {onCopyInvite && (
         <button
+          type="button"
+          disabled={isInviteCopying}
           onClick={onCopyInvite}
-          aria-label={isInviteCopied ? "Invitation link copied!" : "Copy invitation link"}
-          title={isInviteCopied ? "Copied!" : "Copy invitation link to share with partner"}
-          className={`flex h-8 w-8 sm:h-11 sm:w-11 items-center justify-center rounded-full transition-all duration-300 shrink-0 cursor-pointer ${
+          aria-label={
+            isInviteCopied
+              ? "Invitation link copied!"
+              : isInviteCopyError
+                ? "Failed to copy invitation link"
+                : isInviteCopying
+                  ? "Copying invitation link..."
+                  : "Copy invitation link"
+          }
+          title={
+            isInviteCopied
+              ? "Copied!"
+              : isInviteCopyError
+                ? "Copy failed — use manual copy bar or click to retry"
+                : isInviteCopying
+                  ? "Copying..."
+                  : "Copy invitation link to share with partner"
+          }
+          className={`flex h-8 w-8 sm:h-11 sm:w-11 items-center justify-center rounded-full transition-all duration-300 shrink-0 cursor-pointer disabled:opacity-60 disabled:cursor-wait ${
             isInviteCopied
               ? "bg-[rgba(0,184,148,0.25)] text-[#00b894] border border-[#00b894] shadow-[0_0_15px_rgba(0,184,148,0.3)]"
-              : "bg-[rgba(255,255,255,0.08)] text-[var(--accent-gold)] hover:bg-[rgba(255,255,255,0.15)] border border-[rgba(253,203,110,0.25)]"
+              : isInviteCopyError
+                ? "bg-[rgba(232,67,147,0.28)] text-rose-300 border border-[rgba(232,67,147,0.55)]"
+                : "bg-[rgba(255,255,255,0.08)] text-[var(--accent-gold)] hover:bg-[rgba(255,255,255,0.15)] border border-[rgba(253,203,110,0.25)]"
           }`}
         >
           {isInviteCopied ? (

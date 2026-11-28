@@ -50,6 +50,11 @@ import CallControls from "./CallControls";
 import ArchitectureModal from "./ArchitectureModal";
 import HandTrackingIndicator from "./HandTrackingIndicator";
 import FlyingKissOverlay, { ActiveKiss } from "./FlyingKissOverlay";
+import {
+  copyTextToClipboard,
+  createInviteCopyController,
+  type InviteCopyUiState,
+} from "@/lib/call/clipboardInvite";
 import { CallLayout } from "./types";
 import {
   FlyingKissManager,
@@ -826,7 +831,15 @@ export default function VideoCallRoom({
 
   const { layout, toggleLayout, isAutoDetected } = useCallLayout();
   const [isInfoModalOpen, setIsInfoModalOpen] = useState<boolean>(initialModalOpen);
-  const [isInviteCopied, setIsInviteCopied] = useState<boolean>(false);
+  const [inviteCopyState, setInviteCopyState] = useState<InviteCopyUiState>({
+    status: "idle",
+    errorMessage: null,
+    showManualCopy: false,
+  });
+  const isInviteCopied = inviteCopyState.status === "copied";
+  const isInviteCopying = inviteCopyState.status === "copying";
+  const isInviteCopyError = inviteCopyState.status === "error";
+  const manualCopyInputRef = useRef<HTMLInputElement | null>(null);
   const [localVideoEl, setLocalVideoEl] = useState<HTMLVideoElement | null>(null);
   const [isDebugActive, setIsDebugActive] = useState<boolean>(false);
   const [isMobilePiPSwapped, setIsMobilePiPSwapped] = useState<boolean>(false);
@@ -852,22 +865,23 @@ export default function VideoCallRoom({
   }, [isDebugActive]);
 
   // ── User-Controlled Gesture Monitor Panel Visibility ──
-  // Default: OFF on mobile (< 768px or portrait), ON on desktop (>= 768px)
-  // Derived state pattern: defaults to layout === "desktop" until user explicitly toggles it
-  const [userGestureMonitorOverride, setUserGestureMonitorOverride] = useState<boolean | null>(null);
-  const showGestureMonitor =
-    userGestureMonitorOverride !== null ? userGestureMonitorOverride : layout === "desktop";
+  // Always defaults to OFF whenever a new call starts; user toggles manually per call.
+  const [showGestureMonitor, setShowGestureMonitor] = useState<boolean>(false);
   const showGestureMonitorRef = useRef<boolean>(false);
   useEffect(() => {
     showGestureMonitorRef.current = showGestureMonitor;
   }, [showGestureMonitor]);
 
+  useEffect(() => {
+    const resetTimer = setTimeout(() => {
+      setShowGestureMonitor(false);
+    }, 0);
+    return () => clearTimeout(resetTimer);
+  }, [roomId]);
+
   const toggleGestureMonitor = useCallback(() => {
-    setUserGestureMonitorOverride((prev) => {
-      const current = prev !== null ? prev : layout === "desktop";
-      return !current;
-    });
-  }, [layout]);
+    setShowGestureMonitor((prev) => !prev);
+  }, []);
 
   const isWebcamLive = Boolean(localParticipant.stream) && !isVideoOff;
   const isMediaLoading = connectionStatus === "connecting" && !localParticipant.stream;
@@ -1542,34 +1556,55 @@ export default function VideoCallRoom({
     enableFaceTracking: true,
     onFaceResults: handleFaceTrackingResults,
   });
-  const handleShareInvite = useCallback(async () => {
-    if (!inviteLink) return;
-
-    if (typeof navigator !== "undefined" && navigator.share) {
-      try {
-        await navigator.share({
-          title: "mi amor · Video Garden",
-          text: "Join me in our interactive video garden 💕",
-          url: inviteLink,
-        });
-        setIsInviteCopied(true);
-        setTimeout(() => setIsInviteCopied(false), 2500);
-        return;
-      } catch {
-        // Fallback to clipboard if user cancels or share fails
-      }
-    }
-
-    if (typeof navigator !== "undefined" && navigator.clipboard) {
-      try {
-        await navigator.clipboard.writeText(inviteLink);
-        setIsInviteCopied(true);
-        setTimeout(() => setIsInviteCopied(false), 2500);
-      } catch (err) {
-        console.warn("Failed to copy link:", err);
-      }
-    }
+  const inviteLinkRef = useRef<string>(inviteLink);
+  useEffect(() => {
+    inviteLinkRef.current = inviteLink;
   }, [inviteLink]);
+
+  const inviteCopyControllerRef = useRef<ReturnType<typeof createInviteCopyController> | null>(null);
+  useEffect(() => {
+    const controller = createInviteCopyController({
+      getText: () => inviteLinkRef.current,
+      onStateChange: setInviteCopyState,
+    });
+    inviteCopyControllerRef.current = controller;
+    return () => {
+      controller.dispose();
+      if (inviteCopyControllerRef.current === controller) {
+        inviteCopyControllerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (inviteCopyState.showManualCopy && manualCopyInputRef.current) {
+      const input = manualCopyInputRef.current;
+      input.focus();
+      input.select();
+      input.setSelectionRange?.(0, input.value.length);
+    }
+  }, [inviteCopyState.showManualCopy]);
+
+  const handleShareInvite = useCallback(async () => {
+    if (inviteCopyControllerRef.current) {
+      await inviteCopyControllerRef.current.triggerCopy();
+      return;
+    }
+    const result = await copyTextToClipboard(inviteLinkRef.current);
+    setInviteCopyState({
+      status: result.ok ? "copied" : "error",
+      errorMessage: result.ok ? null : result.error,
+      showManualCopy: !result.ok && Boolean(inviteLinkRef.current),
+    });
+  }, []);
+
+  const handleDismissManualCopy = useCallback(() => {
+    if (inviteCopyControllerRef.current) {
+      inviteCopyControllerRef.current.dismissManualCopy();
+    } else {
+      setInviteCopyState({ status: "idle", errorMessage: null, showManualCopy: false });
+    }
+  }, []);
 
   const handleLeaveCall = useCallback(() => {
     disconnect();
@@ -1613,15 +1648,31 @@ export default function VideoCallRoom({
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           {/* Quick Copy Link pill */}
           <button
+            type="button"
+            disabled={isInviteCopying}
             onClick={handleShareInvite}
-            title="Click to copy invitation link"
-            className={`flex items-center gap-1.5 rounded-full px-2 sm:px-3 py-1 text-[9px] sm:text-xs font-light transition-all cursor-pointer ${isInviteCopied
+            title={
+              isInviteCopied
+                ? "Link copied!"
+                : isInviteCopyError
+                  ? "Copy failed — copy manually below or retry"
+                  : isInviteCopying
+                    ? "Copying invitation link..."
+                    : "Click to copy invitation link"
+            }
+            className={`flex items-center gap-1.5 rounded-full px-2 sm:px-3 py-1 text-[9px] sm:text-xs font-light transition-all cursor-pointer disabled:opacity-60 disabled:cursor-wait ${isInviteCopied
               ? "bg-[rgba(0,184,148,0.2)] text-[#00b894] border border-[#00b894]"
-              : "border border-[rgba(253,203,110,0.25)] bg-[rgba(253,203,110,0.08)] text-[var(--accent-gold)] hover:bg-[rgba(253,203,110,0.18)]"
+              : isInviteCopyError
+                ? "bg-[rgba(232,67,147,0.2)] text-rose-200 border border-[rgba(232,67,147,0.5)]"
+                : "border border-[rgba(253,203,110,0.25)] bg-[rgba(253,203,110,0.08)] text-[var(--accent-gold)] hover:bg-[rgba(253,203,110,0.18)]"
               }`}
           >
             {isInviteCopied ? (
               <span>✓ Link Copied!</span>
+            ) : isInviteCopying ? (
+              <span>Copying...</span>
+            ) : isInviteCopyError ? (
+              <span>⚠ Copy Failed</span>
             ) : (
               <>
                 <svg
@@ -1705,6 +1756,55 @@ export default function VideoCallRoom({
           </div>
         </div>
       </header>
+
+      {/* ── Manual Copy Fallback Banner (when automatic clipboard copy fails) ── */}
+      {inviteCopyState.showManualCopy && inviteLink && (
+        <div
+          role="alert"
+          aria-label="Manual invitation link copy fallback"
+          className="z-40 mb-2 flex w-full max-w-xl flex-col gap-1.5 rounded-2xl border border-[rgba(232,67,147,0.45)] bg-[rgba(14,8,24,0.95)] px-3.5 py-2.5 text-xs text-[var(--text-primary)] backdrop-blur-md shadow-xl min-w-0 shrink-0 select-text"
+        >
+          <div className="flex items-center justify-between gap-2 min-w-0">
+            <span className="text-[11px] font-medium text-rose-200 truncate">
+              ⚠ {inviteCopyState.errorMessage || "Unable to copy automatically. Copy the link below:"}
+            </span>
+            <button
+              type="button"
+              onClick={handleDismissManualCopy}
+              aria-label="Dismiss copy fallback"
+              className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] text-stone-400 hover:bg-white/10 hover:text-white cursor-pointer"
+            >
+              ✕
+            </button>
+          </div>
+          <div className="flex items-center gap-2 min-w-0">
+            <input
+              ref={manualCopyInputRef}
+              type="text"
+              readOnly
+              value={inviteLink}
+              aria-label="Manual invitation URL"
+              onFocus={(e) => {
+                e.currentTarget.select();
+                e.currentTarget.setSelectionRange?.(0, inviteLink.length);
+              }}
+              onClick={(e) => {
+                e.currentTarget.select();
+                e.currentTarget.setSelectionRange?.(0, inviteLink.length);
+              }}
+              className="flex-1 min-w-0 select-text rounded-lg border border-white/15 bg-black/50 px-2.5 py-1.5 font-mono text-[11px] text-[var(--accent-gold)] outline-none focus:border-[var(--accent-gold)]"
+            />
+            <button
+              type="button"
+              disabled={isInviteCopying}
+              onClick={handleShareInvite}
+              className="shrink-0 rounded-lg border border-[rgba(253,203,110,0.35)] bg-[rgba(253,203,110,0.16)] px-2.5 py-1.5 text-[10px] font-medium text-[var(--accent-gold)] hover:bg-[rgba(253,203,110,0.28)] cursor-pointer disabled:opacity-50"
+            >
+              Retry
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* ── LiveKit Environment Credentials Notice (if not yet configured) ── */}
       {!isLiveKitConfigured && (
@@ -2103,6 +2203,8 @@ export default function VideoCallRoom({
               onVideoRef={setRemoteVideoEl}
               onCopyInvite={handleShareInvite}
               isInviteCopied={isInviteCopied}
+              isInviteCopying={isInviteCopying}
+              isInviteCopyError={isInviteCopyError}
               handFlowerState={remoteHandSelections}
               handFlowerStateRef={remoteHandFlowerRef}
               sharedBouquetState={remoteBouquetState}
@@ -2119,6 +2221,8 @@ export default function VideoCallRoom({
               className="h-full w-full max-w-full"
               onCopyInvite={isMobilePiPSwapped ? undefined : handleShareInvite}
               isInviteCopied={isMobilePiPSwapped ? undefined : isInviteCopied}
+              isInviteCopying={isMobilePiPSwapped ? undefined : isInviteCopying}
+              isInviteCopyError={isMobilePiPSwapped ? undefined : isInviteCopyError}
               onVideoRef={isMobilePiPSwapped ? setLocalVideoEl : setRemoteVideoEl}
               latestTrackingResultRef={isMobilePiPSwapped ? latestResultRef : undefined}
               isDebugActive={isMobilePiPSwapped ? isDebugActive : undefined}
@@ -2168,6 +2272,8 @@ export default function VideoCallRoom({
           onOpenInfo={() => setIsInfoModalOpen(true)}
           onCopyInvite={handleShareInvite}
           isInviteCopied={isInviteCopied}
+          isInviteCopying={isInviteCopying}
+          isInviteCopyError={isInviteCopyError}
         />
       </footer>
 

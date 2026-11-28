@@ -81,7 +81,7 @@ assert(studioPinchClampMin === 0.4, `Studio pinch zoom clamps at min 0.4 (got ${
 const viewerPinchZoom = calcPinchZoom(1.0, 120, 180, 0.45, 2.8);
 assert(Math.abs(viewerPinchZoom - 1.5) < 0.001, `Viewer pinch zoom calculates correctly (expected 1.5, got ${viewerPinchZoom})`);
 
-// 2. Two-Finger Pan Math
+// 2. Two-Finger Pan Math (panY is downward offset -> position.y = baseY - panY)
 function calcTwoFingerPan(
   initialPan: { x: number; y: number },
   initialMid: { x: number; y: number },
@@ -92,13 +92,13 @@ function calcTwoFingerPan(
   const dmy = currentMid.y - initialMid.y;
   return {
     panX: initialPan.x + dmx * panFactor,
-    panY: initialPan.y - dmy * panFactor,
+    panY: initialPan.y + dmy * panFactor,
   };
 }
 
 const studioPan = calcTwoFingerPan({ x: 0, y: 80 }, { x: 200, y: 300 }, { x: 250, y: 320 }, 0.7);
-assert(Math.abs(studioPan.panX - 35) < 0.001, `Studio 2-finger panX moves by dmx * 0.7 (got ${studioPan.panX})`);
-assert(Math.abs(studioPan.panY - 66) < 0.001, `Studio 2-finger panY moves by -dmy * 0.7 (got ${studioPan.panY})`);
+assert(Math.abs(studioPan.panX - 35) < 0.001, `Studio 2-finger panX moves right by +dmx * 0.7 (got ${studioPan.panX})`);
+assert(Math.abs(studioPan.panY - 94) < 0.001, `Studio 2-finger panY increases on downward drag (+dmy * 0.7 -> got ${studioPan.panY})`);
 
 // 3. Tap Detection vs Drag
 function isTapGesture(startX: number, startY: number, endX: number, endY: number, durationMs: number, maxDist: number, maxTime: number): boolean {

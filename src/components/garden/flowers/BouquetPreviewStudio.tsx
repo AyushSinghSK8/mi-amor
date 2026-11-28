@@ -21,6 +21,11 @@ import React, { useEffect, useRef, useState, useCallback, useMemo } from "react"
 import * as THREE from "three";
 import { TransformControls } from "three/addons/controls/TransformControls.js";
 import {
+  applySinglePointerPan,
+  applyTwoFingerPan,
+  resolveBouquetWorldPosition,
+} from "@/lib/bouquet/panCoordinateMath";
+import {
   BOUQUET_COMPOSITIONS,
   BouquetCompositionId,
   BouquetCompositionConfig,
@@ -1511,15 +1516,16 @@ export const BouquetPreviewStudio: React.FC = () => {
       const effectivePitch = orbitRef.current.rotX;
       const currentZoom = orbitRef.current.zoom;
 
+      const panPos = resolveBouquetWorldPosition(orbitRef.current.panX, orbitRef.current.panY, 0);
       composer.group.rotation.x = effectivePitch;
       composer.group.rotation.y = effectiveYaw;
-      composer.group.position.x = orbitRef.current.panX;
-      composer.group.position.y = -orbitRef.current.panY + Math.sin(now * 0.0018) * (isSwayOn ? 2.0 : 0);
+      composer.group.position.x = panPos.x;
+      composer.group.position.y = panPos.y + Math.sin(now * 0.0018) * (isSwayOn ? 2.0 : 0);
       composer.group.scale.setScalar(currentZoom);
 
       collisionGroup.rotation.x = effectivePitch;
       collisionGroup.rotation.y = effectiveYaw;
-      collisionGroup.position.x = orbitRef.current.panX;
+      collisionGroup.position.x = panPos.x;
       collisionGroup.position.y = composer.group.position.y;
       collisionGroup.scale.setScalar(currentZoom);
 
@@ -1625,8 +1631,14 @@ export const BouquetPreviewStudio: React.FC = () => {
           orbitRef.current.rotY += dx * 0.008;
           orbitRef.current.rotX = Math.max(-0.6, Math.min(0.8, orbitRef.current.rotX + dy * 0.008));
         } else if (orbitRef.current.dragButton === 2) {
-          orbitRef.current.panX += dx * 0.6;
-          orbitRef.current.panY -= dy * 0.6;
+          const nextPan = applySinglePointerPan(
+            { panX: orbitRef.current.panX, panY: orbitRef.current.panY },
+            dx,
+            dy,
+            0.6,
+          );
+          orbitRef.current.panX = nextPan.panX;
+          orbitRef.current.panY = nextPan.panY;
         }
       } else if (activePointers.size === 2) {
         const [p1, p2] = Array.from(activePointers.values());
@@ -1638,10 +1650,14 @@ export const BouquetPreviewStudio: React.FC = () => {
           orbitRef.current.zoom = Math.max(0.4, Math.min(2.5, initialZoom * pinchScale));
         }
 
-        const dmx = currentMid.x - initialMidpoint.x;
-        const dmy = currentMid.y - initialMidpoint.y;
-        orbitRef.current.panX = initialPan.x + dmx * 0.7;
-        orbitRef.current.panY = initialPan.y - dmy * 0.7;
+        const nextPan = applyTwoFingerPan(
+          { panX: initialPan.x, panY: initialPan.y },
+          initialMidpoint,
+          currentMid,
+          0.7,
+        );
+        orbitRef.current.panX = nextPan.panX;
+        orbitRef.current.panY = nextPan.panY;
       }
     };
 

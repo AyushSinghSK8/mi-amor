@@ -15,6 +15,8 @@ interface VideoParticipantPanelProps {
   isFloating?: boolean;
   onCopyInvite?: () => void;
   isInviteCopied?: boolean;
+  isInviteCopying?: boolean;
+  isInviteCopyError?: boolean;
   onVideoRef?: (el: HTMLVideoElement | null) => void;
   latestTrackingResultRef?: React.RefObject<HandTrackingResult | null>;
   isDebugActive?: boolean;
@@ -38,6 +40,8 @@ function VideoParticipantPanelComponent({
   isFloating = false,
   onCopyInvite,
   isInviteCopied = false,
+  isInviteCopying = false,
+  isInviteCopyError = false,
   onVideoRef,
   latestTrackingResultRef,
   isDebugActive = false,
@@ -326,10 +330,14 @@ function VideoParticipantPanelComponent({
             onCopyInvite &&
             !isFloating && (
               <button
+                type="button"
+                disabled={isInviteCopying}
                 onClick={onCopyInvite}
-                className={`mt-2 flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-medium tracking-wider uppercase transition-all duration-300 cursor-pointer ${isInviteCopied
+                className={`mt-2 flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-medium tracking-wider uppercase transition-all duration-300 cursor-pointer disabled:opacity-60 disabled:cursor-wait ${isInviteCopied
                   ? "bg-[rgba(0,184,148,0.25)] text-[#00b894] border border-[#00b894] shadow-[0_0_15px_rgba(0,184,148,0.3)]"
-                  : "bg-[rgba(253,203,110,0.15)] text-[var(--accent-gold)] hover:bg-[rgba(253,203,110,0.25)] border border-[rgba(253,203,110,0.3)] shadow-[0_0_15px_rgba(253,203,110,0.15)] active:scale-95"
+                  : isInviteCopyError
+                    ? "bg-[rgba(232,67,147,0.28)] text-rose-200 border border-[rgba(232,67,147,0.5)]"
+                    : "bg-[rgba(253,203,110,0.15)] text-[var(--accent-gold)] hover:bg-[rgba(253,203,110,0.25)] border border-[rgba(253,203,110,0.3)] shadow-[0_0_15px_rgba(253,203,110,0.15)] active:scale-95"
                   }`}
               >
                 {isInviteCopied ? (
@@ -347,6 +355,10 @@ function VideoParticipantPanelComponent({
                     </svg>
                     <span>Copied!</span>
                   </>
+                ) : isInviteCopying ? (
+                  <span>Copying...</span>
+                ) : isInviteCopyError ? (
+                  <span>Copy Failed</span>
                 ) : (
                   <>
                     <svg

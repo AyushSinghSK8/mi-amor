@@ -13,6 +13,8 @@
  * 6. Accessibility and labels for desktop, tablet, and mobile breakpoints.
  */
 
+import * as fs from "fs";
+import * as path from "path";
 import { TwoHandGestureDetector } from "../src/lib/handTracking/twoHandGestureDetector";
 import { PalmPoseValidator } from "../src/lib/handTracking/palmPoseValidator";
 import { DetectedHand, LandmarkPoint } from "../src/lib/handTracking/types";
@@ -51,54 +53,53 @@ function createMockHand(
 
 console.log("\n🧪 Running Gesture Monitor Toggle & Layout Verification Suite...\n");
 
-// ── Test Group 1: Responsive Default Initialization ──
-console.log("── Test Group 1: Responsive Default Initialization ──");
+// ── Test Group 1: Default Initialization (OFF on Both Desktop and Mobile) ──
+console.log("── Test Group 1: Default Initialization (OFF on All Viewports) ──");
 {
-  function resolveDefaultGestureMonitor(width: number, height: number): boolean {
-    return width >= 768 && width >= height;
+  function resolveDefaultGestureMonitor(_width: number, _height: number): boolean {
+    void _width;
+    void _height;
+    return false;
   }
 
   // Mobile portrait (e.g. iPhone SE: 375x667, iPhone 14: 390x844)
   assert(!resolveDefaultGestureMonitor(375, 667), "Mobile portrait (375x667) defaults to OFF (false)");
   assert(!resolveDefaultGestureMonitor(390, 844), "Mobile portrait (390x844) defaults to OFF (false)");
 
-  // Mobile landscape (e.g. 667x375 - width < 768)
+  // Mobile landscape (e.g. 667x375)
   assert(!resolveDefaultGestureMonitor(667, 375), "Small mobile landscape (667x375) defaults to OFF (false)");
 
-  // Desktop landscape (e.g. 1920x1080, 1440x900, 1280x720)
-  assert(resolveDefaultGestureMonitor(1920, 1080), "Desktop 1080p (1920x1080) defaults to ON (true)");
-  assert(resolveDefaultGestureMonitor(1440, 900), "Laptop (1440x900) defaults to ON (true)");
-  assert(resolveDefaultGestureMonitor(1280, 720), "Compact desktop (1280x720) defaults to ON (true)");
+  // Desktop landscape (e.g. 1920x1080, 1440x900, 1280x720) — must ALSO start OFF
+  assert(!resolveDefaultGestureMonitor(1920, 1080), "Desktop 1080p (1920x1080) defaults to OFF (false)");
+  assert(!resolveDefaultGestureMonitor(1440, 900), "Laptop (1440x900) defaults to OFF (false)");
+  assert(!resolveDefaultGestureMonitor(1280, 720), "Compact desktop (1280x720) defaults to OFF (false)");
 
-  // Tablet portrait (e.g. iPad: 768x1024 - width < height)
+  // Tablet portrait & landscape — must start OFF
   assert(!resolveDefaultGestureMonitor(768, 1024), "Tablet portrait (768x1024) defaults to OFF (false)");
-
-  // Tablet landscape (e.g. iPad: 1024x768 - width >= 768 and width >= height)
-  assert(resolveDefaultGestureMonitor(1024, 768), "Tablet landscape (1024x768) defaults to ON (true)");
+  assert(!resolveDefaultGestureMonitor(1024, 768), "Tablet landscape (1024x768) defaults to OFF (false)");
 }
 
 // ── Test Group 2: User-Controlled Toggle State Machine ──
 console.log("\n── Test Group 2: User-Controlled Toggle State Machine ──");
 {
   class GestureMonitorStateManager {
-    public isUserSet = false;
-    public isVisible: boolean;
+    public isVisible = false;
     public currentLayout: "desktop" | "mobile";
 
     constructor(initialLayout: "desktop" | "mobile") {
       this.currentLayout = initialLayout;
-      this.isVisible = initialLayout === "desktop";
+      this.isVisible = false;
     }
 
     public onLayoutChange(newLayout: "desktop" | "mobile") {
       this.currentLayout = newLayout;
-      if (!this.isUserSet) {
-        this.isVisible = newLayout === "desktop";
-      }
+    }
+
+    public startNewCall() {
+      this.isVisible = false;
     }
 
     public toggle() {
-      this.isUserSet = true;
       this.isVisible = !this.isVisible;
     }
   }
@@ -106,29 +107,41 @@ console.log("\n── Test Group 2: User-Controlled Toggle State Machine ──"
   // Case A: Mobile user starts OFF, toggles ON, then toggles OFF
   const mobileSession = new GestureMonitorStateManager("mobile");
   assert(!mobileSession.isVisible, "Mobile starts with Gesture Monitor hidden (OFF)");
-  assert(!mobileSession.isUserSet, "isUserSet is initially false");
 
   mobileSession.toggle();
   assert(mobileSession.isVisible, "After 1st toggle, Gesture Monitor is ON");
-  assert(mobileSession.isUserSet, "isUserSet is now true");
 
   mobileSession.toggle();
   assert(!mobileSession.isVisible, "After 2nd toggle, Gesture Monitor is OFF");
 
-  // Case B: User manual preference persists across layout change
+  // Case B: User manual preference stays consistent across layout change, resets on new call
   mobileSession.toggle(); // Turn ON
   assert(mobileSession.isVisible, "User manually turned it ON on mobile");
   mobileSession.onLayoutChange("desktop");
   assert(mobileSession.isVisible, "Remains ON when rotating/switching to desktop");
+  mobileSession.startNewCall();
+  assert(!mobileSession.isVisible, "New call resets Gesture Monitor back to OFF");
 
   const desktopSession = new GestureMonitorStateManager("desktop");
-  assert(desktopSession.isVisible, "Desktop starts with Gesture Monitor visible (ON)");
-  desktopSession.toggle(); // User manually turns OFF on desktop
-  assert(!desktopSession.isVisible, "User manually turned it OFF on desktop");
+  assert(!desktopSession.isVisible, "Desktop starts with Gesture Monitor hidden (OFF)");
+  desktopSession.toggle(); // User manually turns ON on desktop
+  assert(desktopSession.isVisible, "User manually turned it ON on desktop");
   desktopSession.onLayoutChange("mobile");
-  assert(!desktopSession.isVisible, "Remains OFF when switching to mobile");
-  desktopSession.onLayoutChange("desktop");
-  assert(!desktopSession.isVisible, "User preference preserved: still OFF after returning to desktop");
+  assert(desktopSession.isVisible, "Remains ON when switching to mobile");
+  desktopSession.toggle(); // Manually OFF again
+  assert(!desktopSession.isVisible, "User manually turned it OFF again");
+
+  // Source-level verification in VideoCallRoom.tsx
+  const roomSrc = fs.readFileSync(
+    path.resolve(__dirname, "../src/components/call/VideoCallRoom.tsx"),
+    "utf8",
+  );
+  assert(
+    roomSrc.includes("const [showGestureMonitor, setShowGestureMonitor] = useState<boolean>(false);") &&
+      roomSrc.includes("setShowGestureMonitor(false)") &&
+      !roomSrc.includes('layout === "desktop" ? true'),
+    "VideoCallRoom initializes showGestureMonitor to false and resets on room change without desktop auto-enable",
+  );
 }
 
 // ── Test Group 3: Aspect Ratio and Video Arena Space Restoration ──

@@ -2,7 +2,11 @@
 
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useCallLayout } from "@/hooks/useCallLayout";
-import { useLiveKitRoom } from "@/hooks/useLiveKitRoom";
+import {
+  useLiveKitRoom,
+  DEFAULT_REMOTE_PARTICIPANT_ID,
+  PublishDataOutcome,
+} from "@/hooks/useLiveKitRoom";
 import { useHandTracking } from "@/hooks/useHandTracking";
 import { FlowerType } from "@/components/garden/flowers/types";
 import { TwoHandGestureDetector, TwoHandGestureStatus } from "@/lib/handTracking/twoHandGestureDetector";
@@ -21,22 +25,26 @@ import {
   BouquetSyncMessage,
   BOUQUET_SYNC_TOPIC,
   SharedBouquetManager,
+  areSharedBouquetStatesEqual,
   encodeBouquetSyncMessage,
   decodeBouquetSyncMessage,
   TwoHandAnchor,
   logBouquetSync,
 } from "@/lib/call/bouquetSyncTypes";
+import { recordDevDataPublishOutcome } from "@/lib/mediapipe/devDiagnostics";
 import {
-  getStoredBouquetCatalog,
-  setStoredBouquetCatalog,
-  deserializeCatalog,
   registerCustomCompositions,
-  ACTIVE_BOUQUET_COMPOSITIONS,
+  resetToDefaultCompositions,
   BOUQUET_COMPOSITIONS,
   serializeCatalog,
   LIVEKIT_ACTIVATION_STORAGE_KEY,
   BOUQUET_CATALOG_STORAGE_KEY,
 } from "@/components/garden/flowers/bouquetCompositions";
+import {
+  resolveActiveCatalog,
+  PERSONAL_OVERRIDES_STORAGE_KEY,
+  OFFICIAL_CATALOG_STORAGE_KEY,
+} from "@/lib/bouquet/bouquetCatalogManager";
 import VideoParticipantPanel from "./VideoParticipantPanel";
 import CallControls from "./CallControls";
 import ArchitectureModal from "./ArchitectureModal";
@@ -87,16 +95,26 @@ export default function VideoCallRoom({
     }
   }, [roomId]);
 
-  // Keep URL updated with room ID for instant sharing
+  // Keep URL updated with room ID for instant sharing without clobbering Next.js router state
   useEffect(() => {
-    if (typeof window !== "undefined" && roomId) {
+    if (typeof window === "undefined" || !roomId) return;
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
       const url = new URL(window.location.href);
       if (url.searchParams.get("room") !== roomId) {
         url.searchParams.set("room", roomId);
         url.searchParams.set("scene", "call");
-        window.history.replaceState({}, "", url.toString());
+        const prevState =
+          window.history.state && typeof window.history.state === "object"
+            ? window.history.state
+            : {};
+        window.history.replaceState({ ...prevState }, "", url.toString());
       }
-    }
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [roomId]);
 
   // ── Flower Synchronization Refs & States (Phase 4 Milestone 2) ──
@@ -164,8 +182,8 @@ export default function VideoCallRoom({
 
   const localParticipantIdRef = useRef<string>("local-user");
   const publishDataRef = useRef<
-    (data: Uint8Array, options?: { reliable?: boolean; topic?: string }) => Promise<void>
-  >(async () => { });
+    (data: Uint8Array, options?: { reliable?: boolean; topic?: string }) => Promise<PublishDataOutcome>
+  >(async () => "skipped-disconnected");
 
   const handleTriggerActionRef = useRef<
     (
@@ -177,9 +195,8 @@ export default function VideoCallRoom({
   >(() => { });
 
   // ── Independent Participant-Owned Bouquet Synchronization ──
-  const bouquetManagerRef = useRef<SharedBouquetManager>(
-    new SharedBouquetManager("local-user", "You"),
-  );
+  const [bouquetManagerInstance] = useState(() => new SharedBouquetManager("local-user", "You"));
+  const bouquetManagerRef = useRef<SharedBouquetManager>(bouquetManagerInstance);
   const [localBouquetState, setLocalBouquetState] =
     useState<SharedBouquetState>(INITIAL_BOUQUET_STATE);
   const localBouquetStateRef = useRef<SharedBouquetState>(localBouquetState);
@@ -187,6 +204,27 @@ export default function VideoCallRoom({
   const remoteBouquetStateRef = useRef<SharedBouquetState | null>(null);
   const lastBouquetMoveTimeRef = useRef<number>(0);
   const consecutiveNoHandsFramesRef = useRef<number>(0);
+
+  const commitLocalBouquetState = useCallback((nextState: SharedBouquetState) => {
+    if (areSharedBouquetStatesEqual(localBouquetStateRef.current, nextState)) {
+      return;
+    }
+    localBouquetStateRef.current = nextState;
+    setLocalBouquetState((prev) =>
+      areSharedBouquetStatesEqual(prev, nextState) ? prev : nextState,
+    );
+  }, []);
+
+  const commitRemoteBouquetState = useCallback((nextState: SharedBouquetState | null) => {
+    const cloned = nextState ? { ...nextState } : null;
+    if (areSharedBouquetStatesEqual(remoteBouquetStateRef.current, cloned)) {
+      return;
+    }
+    remoteBouquetStateRef.current = cloned;
+    setRemoteBouquetState((prev) =>
+      areSharedBouquetStatesEqual(prev, cloned) ? prev : cloned,
+    );
+  }, []);
 
   useEffect(() => {
     localBouquetStateRef.current = localBouquetState;
@@ -219,10 +257,15 @@ export default function VideoCallRoom({
         secondaryFlower: msg.secondaryFlower || msg.stateSnapshot?.secondaryFlower,
         slotsCount: msg.slots?.length || msg.stateSnapshot?.slots?.length || 6,
       });
-      void publishDataRef.current(encodeBouquetSyncMessage(msg), {
-        reliable: options?.reliable ?? true,
-        topic: BOUQUET_SYNC_TOPIC,
-      });
+      recordDevDataPublishOutcome("bouquet", "attempt");
+      void publishDataRef
+        .current(encodeBouquetSyncMessage(msg), {
+          reliable: options?.reliable ?? true,
+          topic: BOUQUET_SYNC_TOPIC,
+        })
+        .then((outcome) => {
+          recordDevDataPublishOutcome("bouquet", outcome);
+        });
     },
     [],
   );
@@ -231,14 +274,11 @@ export default function VideoCallRoom({
   useEffect(() => {
     let isMounted = true;
 
-    // 1. Synchronously initialize catalog from localStorage if available
-    const storedCat = getStoredBouquetCatalog();
-    if (storedCat) {
-      const deserialized = deserializeCatalog(storedCat);
-      registerCustomCompositions(deserialized);
-    }
+    // 1. Synchronously initialize active catalog (official designs + personal overrides)
+    const activeComps = resolveActiveCatalog("personal");
+    registerCustomCompositions(activeComps);
 
-    const serializedCatalog = serializeCatalog(ACTIVE_BOUQUET_COMPOSITIONS).compositions;
+    const serializedCatalog = serializeCatalog(activeComps).compositions;
 
     // Video call bouquets dynamically resolve all species pairings from active hand selections
     bouquetManagerRef.current.setCompositionActivation(
@@ -247,43 +287,20 @@ export default function VideoCallRoom({
       undefined,
       serializedCatalog
     );
-    let updatedState = bouquetManagerRef.current.getLocalState();
-    localBouquetStateRef.current = updatedState;
-    setLocalBouquetState(updatedState);
+    const updatedState = bouquetManagerRef.current.getLocalState();
+    commitLocalBouquetState(updatedState);
 
     // 2. Asynchronously fetch the authoritative server catalog (vital for Cloudflare tunnels & cross-origin clients)
     async function hydrateCatalogFromServer() {
       try {
-        const localTimestamp = storedCat?.lastModified ? new Date(storedCat.lastModified).getTime() : 0;
         const res = await fetch("/api/bouquet-compositions", { cache: "no-store" });
         if (!res.ok) return;
         const data = await res.json();
         if (!data?.catalog?.compositions || !isMounted) return;
 
-        const serverCatalog = data.catalog;
-        const apiTimestamp = serverCatalog.lastModified ? new Date(serverCatalog.lastModified).getTime() : 0;
-
-        // Apply if local data is missing or server catalog is newer/equal
-        if (!storedCat || apiTimestamp >= localTimestamp) {
-          const deserializedServer = deserializeCatalog(serverCatalog);
-          registerCustomCompositions(deserializedServer);
-          setStoredBouquetCatalog(serverCatalog);
-
-          const serverCatalogSerialized = serializeCatalog(ACTIVE_BOUQUET_COMPOSITIONS).compositions;
-
-          const activationMsg = bouquetManagerRef.current.setCompositionActivation(
-            "all",
-            undefined,
-            undefined,
-            serverCatalogSerialized
-          );
-          updatedState = bouquetManagerRef.current.getLocalState();
-          localBouquetStateRef.current = updatedState;
-          setLocalBouquetState(updatedState);
-
-          // Broadcast hydrated composition catalog to peers
-          sendBouquetSync(activationMsg, { reliable: true });
-        }
+        // Refresh with active resolved catalog
+        const activeUpdated = resolveActiveCatalog("personal");
+        registerCustomCompositions(activeUpdated);
       } catch (err) {
         console.warn("VideoCallRoom: Catalog hydration from server bypassed:", err);
       }
@@ -293,24 +310,23 @@ export default function VideoCallRoom({
 
     return () => {
       isMounted = false;
+      resetToDefaultCompositions();
     };
-  }, [sendBouquetSync]);
+  }, [sendBouquetSync, commitLocalBouquetState]);
 
-  // Cross-tab live synchronization: listen for bouquet activation/catalog changes in editor
+  // Cross-tab live synchronization: listen for bouquet activation/override changes
   useEffect(() => {
     const handleStorageChange = (e: StorageEvent) => {
       if (
         e.key === LIVEKIT_ACTIVATION_STORAGE_KEY ||
-        e.key === BOUQUET_CATALOG_STORAGE_KEY ||
-        e.key === "mi_amor_bouquet_editor_catalog_v1"
+        e.key === PERSONAL_OVERRIDES_STORAGE_KEY ||
+        e.key === OFFICIAL_CATALOG_STORAGE_KEY ||
+        e.key === BOUQUET_CATALOG_STORAGE_KEY
       ) {
-        const storedCat = getStoredBouquetCatalog();
-        if (storedCat) {
-          const deserialized = deserializeCatalog(storedCat);
-          registerCustomCompositions(deserialized);
-        }
+        const activeComps = resolveActiveCatalog("personal");
+        registerCustomCompositions(activeComps);
 
-        const serializedCatalog = serializeCatalog(ACTIVE_BOUQUET_COMPOSITIONS).compositions;
+        const serializedCatalog = serializeCatalog(activeComps).compositions;
 
         const activationMsg = bouquetManagerRef.current.setCompositionActivation(
           "all",
@@ -319,8 +335,7 @@ export default function VideoCallRoom({
           serializedCatalog
         );
         const updatedState = bouquetManagerRef.current.getLocalState();
-        localBouquetStateRef.current = updatedState;
-        setLocalBouquetState(updatedState);
+        commitLocalBouquetState(updatedState);
 
         sendBouquetSync(activationMsg, { reliable: true });
       }
@@ -328,7 +343,7 @@ export default function VideoCallRoom({
 
     window.addEventListener("storage", handleStorageChange);
     return () => window.removeEventListener("storage", handleStorageChange);
-  }, [sendBouquetSync]);
+  }, [sendBouquetSync, commitLocalBouquetState]);
 
   const handleRemoteDataReceived = useCallback(
     (payload: Uint8Array, senderIdentity?: string) => {
@@ -348,8 +363,7 @@ export default function VideoCallRoom({
         if (result.stateChanged) {
           const peerId = senderIdentity || bouquetMsg.senderId;
           const updatedPeerState = bouquetManagerRef.current.getRemoteState(peerId) || bouquetManagerRef.current.getRemoteState();
-          remoteBouquetStateRef.current = updatedPeerState ? { ...updatedPeerState } : null;
-          setRemoteBouquetState(updatedPeerState ? { ...updatedPeerState } : null);
+          commitRemoteBouquetState(updatedPeerState ?? null);
 
           // Whenever partner bouquet is actively held, dismiss remote participant's individual palm flowers
           // so only their bouquet appears
@@ -547,7 +561,18 @@ export default function VideoCallRoom({
         }
       }
     },
-    [sendBouquetSync, sendFlowerSync],
+    [sendBouquetSync, sendFlowerSync, commitRemoteBouquetState],
+  );
+
+  const resetRemotePeerSyncState = useCallback(
+    (peerId: string | null | undefined) => {
+      if (!peerId || peerId === DEFAULT_REMOTE_PARTICIPANT_ID) return;
+      const changed = bouquetManagerRef.current.handleRemoteDisconnect(peerId);
+      if (changed || remoteBouquetStateRef.current) {
+        commitRemoteBouquetState(null);
+      }
+    },
+    [commitRemoteBouquetState],
   );
 
   const {
@@ -570,6 +595,7 @@ export default function VideoCallRoom({
     roomId,
     participantName: "You",
     onDataReceived: handleRemoteDataReceived,
+    onParticipantDisconnected: resetRemotePeerSyncState,
   });
 
   useEffect(() => {
@@ -581,15 +607,17 @@ export default function VideoCallRoom({
     if (localParticipant.id) {
       localParticipantIdRef.current = localParticipant.id;
       if (localParticipant.id !== bouquetManagerRef.current.getClientId()) {
-        const stateChanged = bouquetManagerRef.current.setClientId(localParticipant.id, localParticipant.name || "You");
+        const stateChanged = bouquetManagerRef.current.setClientId(
+          localParticipant.id,
+          localParticipant.name || "You",
+        );
         if (stateChanged) {
           const newState = bouquetManagerRef.current.getLocalState();
-          localBouquetStateRef.current = newState;
-          setLocalBouquetState(newState);
+          commitLocalBouquetState(newState);
         }
       }
     }
-  }, [localParticipant.id, localParticipant.name]);
+  }, [localParticipant.id, localParticipant.name, commitLocalBouquetState]);
 
   // Recover or reset remote flowers & bouquet on connection state change
   useEffect(() => {
@@ -665,15 +693,21 @@ export default function VideoCallRoom({
         Right: { ...remoteHandFlowerRef.current.Right },
       });
       remoteLastSeqRef.current = {};
-      if (remoteParticipant.id) {
+      if (remoteParticipant.id && remoteParticipant.id !== DEFAULT_REMOTE_PARTICIPANT_ID) {
         const changed = bouquetManagerRef.current.handleRemoteDisconnect(remoteParticipant.id);
         if (changed || remoteBouquetStateRef.current) {
-          remoteBouquetStateRef.current = null;
-          setRemoteBouquetState(null);
+          commitRemoteBouquetState(null);
         }
       }
     }
-  }, [remoteParticipant.connectionStatus, remoteParticipant.id, localParticipant.id, sendBouquetSync, sendFlowerSync]);
+  }, [
+    remoteParticipant.connectionStatus,
+    remoteParticipant.id,
+    localParticipant.id,
+    sendBouquetSync,
+    sendFlowerSync,
+    commitRemoteBouquetState,
+  ]);
 
   const { layout, toggleLayout, isAutoDetected } = useCallLayout();
   const [isInfoModalOpen, setIsInfoModalOpen] = useState<boolean>(initialModalOpen);
@@ -848,8 +882,7 @@ export default function VideoCallRoom({
         leftFlower,
       );
       const newState = bouquetManagerRef.current.getLocalState();
-      localBouquetStateRef.current = newState;
-      setLocalBouquetState(newState);
+      commitLocalBouquetState(newState);
 
       sendBouquetSync(message, { reliable: true });
 
@@ -895,7 +928,7 @@ export default function VideoCallRoom({
         rightFlower,
       );
     },
-    [handleTriggerAction, localParticipant.id, sendBouquetSync, sendFlowerSync],
+    [handleTriggerAction, localParticipant.id, sendBouquetSync, sendFlowerSync, commitLocalBouquetState],
   );
 
   useEffect(() => {
@@ -1025,8 +1058,7 @@ export default function VideoCallRoom({
             const moveMsg = bouquetManagerRef.current.setHolderAnchor(moveAnchor, true, nowMoveTs);
             if (moveMsg) {
               const newState = bouquetManagerRef.current.getLocalState();
-              localBouquetStateRef.current = newState;
-              setLocalBouquetState(newState);
+              commitLocalBouquetState(newState);
               sendBouquetSync(moveMsg, { reliable: false });
             }
           }
@@ -1042,8 +1074,7 @@ export default function VideoCallRoom({
         ) {
           const clearMsg = bouquetManagerRef.current.clearBouquet();
           const newState = bouquetManagerRef.current.getLocalState();
-          localBouquetStateRef.current = newState;
-          setLocalBouquetState(newState);
+          commitLocalBouquetState(newState);
           sendBouquetSync(clearMsg, { reliable: true });
           twoHandDetectorRef.current.reset();
         }
@@ -1237,7 +1268,7 @@ export default function VideoCallRoom({
         setHandSelections(nextState);
       }
     },
-    [cycleHandFlower, handleTriggerAction, localParticipant.id, performOffering, sendBouquetSync, sendFlowerSync],
+    [cycleHandFlower, handleTriggerAction, localParticipant.id, performOffering, sendBouquetSync, sendFlowerSync, commitLocalBouquetState],
   );
 
   // MediaPipe Hand Tracking (Active ONLY within Video Call Room)
